@@ -1,0 +1,19 @@
+constraints:
+  maintenance_windows:
+    - name: "weekly-saturday"
+      day: "Saturday"
+      start: "02:00"
+      end: "06:00"
+      max_systems: 3
+
+    - name: "monthly-extended"
+      day: "first-sunday"
+      start: "00:00"
+      end: "08:00"
+      max_systems: 10
+
+  it_resources:
+    available_engineers: 4
+    max_parallel_upgrades: 2
+
+  rollback_policy: "mandatory"
