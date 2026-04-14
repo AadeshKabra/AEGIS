@@ -9,17 +9,37 @@ rollback guidance for each upgrade.
 
 import json
 from collections import defaultdict
+from datetime import date, timedelta
 
 from aegis.utils.llm_client import LLMClient
 from aegis.utils.llm_json import parse_json_array_from_llm
 from aegis.utils import terminal_ui as ui
+from aegis.utils.kev import kev_deadline_as_date
+
+_DEFAULT_PATCHING_SLA_DAYS = {
+    "CRITICAL": 3,
+    "HIGH": 14,
+    "MEDIUM": 30,
+    "LOW": 90,
+}
+
+_WEEKDAY_NAMES = [
+    "Monday", "Tuesday", "Wednesday", "Thursday",
+    "Friday", "Saturday", "Sunday",
+]
 
 _PLAN_SYSTEM_PROMPT = """You are a senior IT change-management advisor.
 You will receive a phased software upgrade plan with vulnerability context.
+Each entry includes a scheduled_date (the maintenance window date) and a
+patch_deadline (the SLA deadline by which the patch MUST be applied).
+Entries also include epss_score (0-1 probability of exploitation in 30 days)
+and whether the CVE is on the CISA KEV list (kev_listed).
+
 For each upgrade entry, add:
 1. "justification" — 2-3 sentences explaining WHY this upgrade is scheduled in
-   this phase and at this priority, in language a CISO or VP of Engineering
-   would understand.
+   this phase and at this priority. Reference the scheduled date, whether it
+   meets or misses the SLA deadline, and the EPSS probability if significant
+   (above 0.3). Use language a CISO or VP of Engineering would understand.
 2. "rollback_plan" — 1-2 sentences on how to revert if the upgrade causes issues.
 3. "estimated_downtime" — a brief estimate like "15 min", "1 hour", "< 5 min".
 
@@ -35,6 +55,9 @@ Each object must have these keys:
   "composite_score": 8.6,
   "phase": 1,
   "window": "window-name",
+  "scheduled_date": "YYYY-MM-DD",
+  "patch_deadline": "YYYY-MM-DD",
+  "sla_status": "ON_TRACK|AT_RISK|OVERDUE",
   "justification": "...",
   "rollback_plan": "...",
   "estimated_downtime": "..."
@@ -65,8 +88,10 @@ def run(session: dict) -> dict:
 
     constraints = session.get("constraints", {})
     dep_map = session.get("dependency_map", {})
+    today = date.today()
 
     windows = _get_windows(constraints)
+    sla_overrides = _get_patching_sla(constraints)
     max_parallel = (
         constraints.get("constraints", constraints)
         .get("it_resources", {})
@@ -77,9 +102,10 @@ def run(session: dict) -> dict:
 
     dep_order = _topological_order(dep_map)
 
-    phases = _build_phases(assessment, windows, max_parallel, dep_order)
+    phases = _build_phases(assessment, windows, max_parallel, dep_order,
+                           today, sla_overrides)
 
-    plan = _llm_enrich_plan(phases, assessment, constraints)
+    plan = _llm_enrich_plan(phases, assessment, constraints, today)
 
     session["upgrade_plan"] = plan
     total_upgrades = sum(len(p.get("upgrades", [])) for p in plan.get("phases", []))
@@ -91,13 +117,62 @@ def run(session: dict) -> dict:
 # Phase construction                                                    #
 # ------------------------------------------------------------------ #
 
+def _compute_deadline(item: dict, today: date, sla_days: dict[str, int]) -> date:
+    """Pick the tightest deadline: tier-based SLA or KEV due date."""
+    tier = item.get("risk_tier", "UNKNOWN")
+    tier_deadline = today + timedelta(days=sla_days.get(tier, 90))
+    kev_dl = kev_deadline_as_date(item)
+    if kev_dl and kev_dl < tier_deadline:
+        return kev_dl
+    return tier_deadline
+
+
+def _make_upgrade_entry(
+    item: dict,
+    phase_num: int,
+    win_name: str,
+    scheduled_date: date,
+    today: date,
+    sla_days: dict[str, int],
+) -> dict:
+    """Build a single upgrade entry dict with dates and KEV info."""
+    tier = item.get("risk_tier", "UNKNOWN")
+    deadline = _compute_deadline(item, today, sla_days)
+    sla_status = _sla_status(scheduled_date, deadline)
+    kev = item.get("kev_listed", False)
+
+    return {
+        "system": item.get("affected_system", item.get("system", "")),
+        "cve_id": item.get("cve_id", ""),
+        "action": _upgrade_action(item),
+        "risk_tier": tier,
+        "composite_score": item.get("composite_score", 0),
+        "phase": phase_num,
+        "window": win_name,
+        "scheduled_date": scheduled_date.isoformat(),
+        "patch_deadline": deadline.isoformat(),
+        "sla_status": sla_status,
+        "kev_listed": kev,
+        "epss_score": item.get("epss_score", 0.0),
+        "epss_percentile": item.get("epss_percentile", 0.0),
+        "justification": "",
+        "rollback_plan": "",
+        "estimated_downtime": "",
+    }
+
+
 def _build_phases(
     assessment: list[dict],
     windows: list[dict],
     max_parallel: int,
     dep_order: list[str],
+    today: date | None = None,
+    sla_overrides: dict[str, int] | None = None,
 ) -> list[dict]:
-    """Group upgrades into phases respecting constraints."""
+    """Group upgrades into phases respecting constraints, with real dates."""
+    today = today or date.today()
+    sla_days = {**_DEFAULT_PATCHING_SLA_DAYS, **(sla_overrides or {})}
+
     sorted_items = sorted(
         assessment,
         key=lambda x: (
@@ -113,10 +188,16 @@ def _build_phases(
     remaining = list(sorted_items)
     scheduled_systems: set[str] = set()
     phase_num = 0
+    window_occurrence: dict[str, int] = defaultdict(int)
 
     while remaining:
         window = windows[phase_num % len(windows)]
         phase_num += 1
+        win_name = window.get("name", "ad-hoc")
+        window_occurrence[win_name] += 1
+        scheduled_date = _resolve_window_date(
+            window, today, window_occurrence[win_name]
+        )
         max_in_window = window.get("max_systems", 3)
 
         phase_upgrades: list[dict] = []
@@ -141,40 +222,28 @@ def _build_phases(
                 still_remaining.append(item)
                 continue
 
-            phase_upgrades.append({
-                "system": sys_name,
-                "cve_id": item.get("cve_id", ""),
-                "action": _upgrade_action(item),
-                "risk_tier": item.get("risk_tier", "UNKNOWN"),
-                "composite_score": item.get("composite_score", 0),
-                "phase": phase_num,
-                "window": window.get("name", "ad-hoc"),
-                "justification": "",
-                "rollback_plan": "",
-                "estimated_downtime": "",
-            })
+            phase_upgrades.append(
+                _make_upgrade_entry(item, phase_num, win_name,
+                                    scheduled_date, today, sla_days)
+            )
             systems_this_phase.add(sys_name)
 
         if not phase_upgrades:
             for item in still_remaining:
-                phase_upgrades.append({
-                    "system": item.get("affected_system", ""),
-                    "cve_id": item.get("cve_id", ""),
-                    "action": _upgrade_action(item),
-                    "risk_tier": item.get("risk_tier", "UNKNOWN"),
-                    "composite_score": item.get("composite_score", 0),
-                    "phase": phase_num,
-                    "window": window.get("name", "ad-hoc"),
-                    "justification": "",
-                    "rollback_plan": "",
-                    "estimated_downtime": "",
-                })
+                phase_upgrades.append(
+                    _make_upgrade_entry(item, phase_num, win_name,
+                                        scheduled_date, today, sla_days)
+                )
                 systems_this_phase.add(item.get("affected_system", ""))
             still_remaining = []
 
+        start_time = window.get("start", "")
+        end_time = window.get("end", "")
         phases.append({
             "phase": phase_num,
-            "window": window.get("name", "ad-hoc"),
+            "window": win_name,
+            "scheduled_date": scheduled_date.isoformat(),
+            "time_range": f"{start_time}\u2013{end_time}" if start_time else "",
             "upgrades": phase_upgrades,
         })
 
@@ -183,18 +252,10 @@ def _build_phases(
 
         if phase_num > 50:
             for item in remaining:
-                phases[-1]["upgrades"].append({
-                    "system": item.get("affected_system", ""),
-                    "cve_id": item.get("cve_id", ""),
-                    "action": _upgrade_action(item),
-                    "risk_tier": item.get("risk_tier", "UNKNOWN"),
-                    "composite_score": item.get("composite_score", 0),
-                    "phase": phase_num,
-                    "window": window.get("name", "ad-hoc"),
-                    "justification": "",
-                    "rollback_plan": "",
-                    "estimated_downtime": "",
-                })
+                phases[-1]["upgrades"].append(
+                    _make_upgrade_entry(item, phase_num, win_name,
+                                        scheduled_date, today, sla_days)
+                )
             break
 
     return phases
@@ -281,6 +342,77 @@ def _get_windows(constraints: dict) -> list[dict]:
     return []
 
 
+def _get_patching_sla(constraints: dict) -> dict[str, int]:
+    """Extract patching SLA overrides from the constraints dict."""
+    c = constraints.get("constraints", constraints)
+    if isinstance(c, dict):
+        return c.get("patching_sla", {})
+    return {}
+
+
+# ------------------------------------------------------------------ #
+# Date resolution                                                      #
+# ------------------------------------------------------------------ #
+
+def _resolve_window_date(
+    window: dict, today: date, occurrence: int = 1,
+) -> date:
+    """Compute the Nth future occurrence of a maintenance window."""
+    day_spec = window.get("day", "")
+
+    if day_spec in _WEEKDAY_NAMES:
+        target_wd = _WEEKDAY_NAMES.index(day_spec)
+        days_ahead = (target_wd - today.weekday()) % 7
+        if days_ahead == 0:
+            days_ahead = 7
+        first = today + timedelta(days=days_ahead)
+        return first + timedelta(weeks=occurrence - 1)
+
+    if day_spec.startswith("first-"):
+        wd_name = day_spec.split("-", 1)[1].capitalize()
+        if wd_name in _WEEKDAY_NAMES:
+            target_wd = _WEEKDAY_NAMES.index(wd_name)
+            return _nth_first_weekday_of_month(today, target_wd, occurrence)
+
+    return today + timedelta(days=7 * occurrence)
+
+
+def _nth_first_weekday_of_month(
+    today: date, target_weekday: int, occurrence: int,
+) -> date:
+    """Find the Nth future 'first <weekday> of month'."""
+    found = 0
+    year, month = today.year, today.month
+
+    if today.day > 7:
+        month += 1
+
+    while found < occurrence:
+        if month > 12:
+            month = 1
+            year += 1
+        first_of_month = date(year, month, 1)
+        days_ahead = (target_weekday - first_of_month.weekday()) % 7
+        candidate = first_of_month + timedelta(days=days_ahead)
+        if candidate > today:
+            found += 1
+            if found == occurrence:
+                return candidate
+        month += 1
+
+    return today + timedelta(days=30 * occurrence)
+
+
+def _sla_status(scheduled: date, deadline: date) -> str:
+    """Classify whether the scheduled date meets the SLA deadline."""
+    if scheduled <= deadline:
+        buffer_days = (deadline - scheduled).days
+        if buffer_days <= 2:
+            return "AT_RISK"
+        return "ON_TRACK"
+    return "OVERDUE"
+
+
 # ------------------------------------------------------------------ #
 # LLM enrichment                                                       #
 # ------------------------------------------------------------------ #
@@ -289,21 +421,26 @@ def _llm_enrich_plan(
     phases: list[dict],
     assessment: list[dict],
     constraints: dict,
+    today: date | None = None,
 ) -> dict:
     """Ask the LLM to add justifications, rollback plans, and time estimates."""
+    today = today or date.today()
     all_upgrades = []
     for phase in phases:
         all_upgrades.extend(phase.get("upgrades", []))
 
     if not all_upgrades:
-        return {"phases": phases, "summary": "No upgrades to schedule."}
+        return {"phases": phases, "summary": "No upgrades to schedule.",
+                "generated_date": today.isoformat()}
 
     messages = [{
         "role": "user",
         "content": (
+            f"Today's date: {today.isoformat()}\n\n"
             f"Upgrade plan entries:\n{json.dumps(all_upgrades, indent=2)}\n\n"
             f"Operational constraints:\n{json.dumps(constraints, indent=2)}\n\n"
-            f"Add justification, rollback_plan, and estimated_downtime to each entry."
+            f"Add justification, rollback_plan, and estimated_downtime to each "
+            f"entry. Reference scheduled_date and patch_deadline in justifications."
         ),
     }]
 
@@ -318,17 +455,21 @@ def _llm_enrich_plan(
         for phase in phases:
             for u in phase.get("upgrades", []):
                 if not u.get("justification"):
+                    sla_note = f" SLA deadline: {u.get('patch_deadline', 'N/A')}."
                     u["justification"] = (
                         f"{u['risk_tier']} priority: composite score "
-                        f"{u['composite_score']}."
+                        f"{u['composite_score']}. Scheduled for "
+                        f"{u.get('scheduled_date', 'TBD')}."
+                        f"{sla_note}"
                     )
                 if not u.get("rollback_plan"):
                     u["rollback_plan"] = "Revert to previous version and validate."
                 if not u.get("estimated_downtime"):
                     u["estimated_downtime"] = "TBD"
 
-    summary = _build_summary(phases)
-    return {"phases": phases, "summary": summary}
+    summary = _build_summary(phases, today)
+    return {"phases": phases, "summary": summary,
+            "generated_date": today.isoformat()}
 
 
 def _merge_enriched(phases: list[dict], enriched: list[dict]) -> None:
@@ -358,11 +499,15 @@ def _merge_enriched(phases: list[dict], enriched: list[dict]) -> None:
                 u["estimated_downtime"] = "TBD"
 
 
-def _build_summary(phases: list[dict]) -> str:
+def _build_summary(phases: list[dict], today: date | None = None) -> str:
     """Generate a plain-text executive summary of the plan."""
+    today = today or date.today()
     total = sum(len(p.get("upgrades", [])) for p in phases)
     critical = 0
     high = 0
+    overdue = 0
+    at_risk = 0
+    kev_count = 0
     systems: set[str] = set()
     for phase in phases:
         for u in phase.get("upgrades", []):
@@ -371,19 +516,48 @@ def _build_summary(phases: list[dict]) -> str:
                 critical += 1
             elif tier == "HIGH":
                 high += 1
+            sla = u.get("sla_status", "")
+            if sla == "OVERDUE":
+                overdue += 1
+            elif sla == "AT_RISK":
+                at_risk += 1
+            if u.get("kev_listed"):
+                kev_count += 1
             systems.add(u.get("system", ""))
 
+    date_range = ""
+    if phases:
+        first = phases[0].get("scheduled_date", "")
+        last = phases[-1].get("scheduled_date", "")
+        if first and last:
+            date_range = f"  Schedule spans {first} to {last}."
+
     lines = [
-        f"Upgrade plan: {total} upgrade(s) across {len(phases)} phase(s) "
+        f"Upgrade plan generated on {today.isoformat()}.",
+        f"{total} upgrade(s) across {len(phases)} phase(s) "
         f"affecting {len(systems)} system(s).",
     ]
+    if date_range:
+        lines.append(date_range)
+    if kev_count:
+        lines.append(
+            f"  CISA KEV: {kev_count} upgrade(s) involve actively exploited vulnerabilities."
+        )
     if critical:
-        lines.append(f"  CRITICAL: {critical} upgrade(s) — schedule immediately.")
+        lines.append(f"  CRITICAL: {critical} upgrade(s) — patch within 72 hours.")
     if high:
-        lines.append(f"  HIGH: {high} upgrade(s) — schedule within next maintenance window.")
+        lines.append(f"  HIGH: {high} upgrade(s) — patch within 14 days.")
     lines.append(
         f"  Remaining: {total - critical - high} MEDIUM/LOW upgrade(s)."
     )
+    if overdue:
+        lines.append(
+            f"  WARNING: {overdue} upgrade(s) scheduled AFTER their SLA deadline."
+        )
+    if at_risk:
+        lines.append(
+            f"  CAUTION: {at_risk} upgrade(s) scheduled within 2 days of SLA deadline."
+        )
     return "\n".join(lines)
 
 
@@ -407,15 +581,43 @@ def export_plan(plan: dict, path: str, fmt: str = "json") -> None:
 
 def _plan_to_markdown(plan: dict) -> str:
     """Convert plan dict to a Markdown report."""
+    gen_date = plan.get("generated_date", "")
     lines = ["# Software Upgrade Plan\n"]
+    if gen_date:
+        lines.append(f"**Generated:** {gen_date}\n")
     lines.append(f"**Summary:** {plan.get('summary', 'N/A')}\n")
 
     for phase in plan.get("phases", []):
-        lines.append(f"\n## Phase {phase['phase']} — {phase.get('window', 'ad-hoc')}\n")
+        sched = phase.get("scheduled_date", "")
+        time_range = phase.get("time_range", "")
+        header = f"Phase {phase['phase']} — {phase.get('window', 'ad-hoc')}"
+        if sched:
+            header += f" — {sched}"
+        if time_range:
+            header += f" ({time_range})"
+        lines.append(f"\n## {header}\n")
+
         for u in phase.get("upgrades", []):
-            lines.append(f"### {u.get('system', '?')} — {u.get('cve_id', '?')}")
+            badges = ""
+            if u.get("kev_listed"):
+                badges += " 🔴 **KEV**"
+            sla = u.get("sla_status", "")
+            if sla == "OVERDUE":
+                badges += " ⚠️ **OVERDUE**"
+            elif sla == "AT_RISK":
+                badges += " ⏳ **AT RISK**"
+
+            lines.append(f"### {u.get('system', '?')} — {u.get('cve_id', '?')}{badges}")
             lines.append(f"- **Action:** {u.get('action', 'N/A')}")
             lines.append(f"- **Risk Tier:** {u.get('risk_tier', '?')} (score: {u.get('composite_score', '?')})")
+            epss = u.get("epss_score", 0.0)
+            pctl = u.get("epss_percentile", 0.0)
+            if epss > 0:
+                lines.append(f"- **EPSS:** {epss:.1%} probability of exploitation (percentile: {pctl:.1%})")
+            if u.get("kev_listed"):
+                lines.append(f"- **CISA KEV:** Actively exploited — mandatory remediation")
+            lines.append(f"- **Scheduled:** {u.get('scheduled_date', 'TBD')}")
+            lines.append(f"- **SLA Deadline:** {u.get('patch_deadline', 'N/A')}")
             lines.append(f"- **Justification:** {u.get('justification', 'N/A')}")
             lines.append(f"- **Rollback:** {u.get('rollback_plan', 'N/A')}")
             lines.append(f"- **Est. Downtime:** {u.get('estimated_downtime', 'TBD')}")
@@ -451,9 +653,17 @@ _TIER_COLORS = {
 }
 
 
+_SLA_BADGE_LATEX = {
+    "OVERDUE": r"\textcolor{critical}{\textbf{OVERDUE}}",
+    "AT_RISK": r"\textcolor{high}{\textbf{AT RISK}}",
+    "ON_TRACK": r"\textcolor{low}{\textbf{On Track}}",
+}
+
+
 def _plan_to_latex(plan: dict) -> str:
     """Convert plan dict to a LaTeX document."""
     lines: list[str] = []
+    gen_date = plan.get("generated_date", "")
 
     lines.append(r"\documentclass[11pt,a4paper]{article}")
     lines.append(r"\usepackage[margin=1in]{geometry}")
@@ -469,6 +679,8 @@ def _plan_to_latex(plan: dict) -> str:
     lines.append(r"\definecolor{high}{HTML}{EA580C}")
     lines.append(r"\definecolor{medium}{HTML}{CA8A04}")
     lines.append(r"\definecolor{low}{HTML}{16A34A}")
+    lines.append(r"\definecolor{slaoverdue}{HTML}{991B1B}")
+    lines.append(r"\definecolor{slaatrisk}{HTML}{B45309}")
     lines.append("")
     lines.append(r"\pagestyle{fancy}")
     lines.append(r"\fancyhf{}")
@@ -482,7 +694,10 @@ def _plan_to_latex(plan: dict) -> str:
     lines.append("")
     lines.append(r"\begin{center}")
     lines.append(r"  {\LARGE\bfseries Software Upgrade Plan}\\[0.5em]")
-    lines.append(r"  {\large Generated by AEGIS}")
+    if gen_date:
+        lines.append(f"  {{\\large Generated by AEGIS on {_tex_escape(gen_date)}}}")
+    else:
+        lines.append(r"  {\large Generated by AEGIS}")
     lines.append(r"\end{center}")
     lines.append(r"\vspace{1em}")
     lines.append("")
@@ -506,13 +721,33 @@ def _plan_to_latex(plan: dict) -> str:
         1 for p in phases for u in p.get("upgrades", [])
         if u.get("risk_tier") == "HIGH"
     )
+    overdue = sum(
+        1 for p in phases for u in p.get("upgrades", [])
+        if u.get("sla_status") == "OVERDUE"
+    )
+    at_risk_count = sum(
+        1 for p in phases for u in p.get("upgrades", [])
+        if u.get("sla_status") == "AT_RISK"
+    )
+    kev_total = sum(
+        1 for p in phases for u in p.get("upgrades", [])
+        if u.get("kev_listed")
+    )
     systems = {u.get("system", "") for p in phases for u in p.get("upgrades", [])}
+
+    first_date = phases[0].get("scheduled_date", "") if phases else ""
+    last_date = phases[-1].get("scheduled_date", "") if phases else ""
 
     lines.append(r"\noindent\textbf{At a Glance}\\[0.3em]")
     lines.append(r"\begin{tabular}{@{}ll@{}}")
     lines.append(f"  Total Upgrades & {total_upgrades}" + r" \\")
     lines.append(f"  Phases & {len(phases)}" + r" \\")
     lines.append(f"  Systems Affected & {len(systems)}" + r" \\")
+    if first_date and last_date:
+        lines.append(
+            f"  Schedule & {_tex_escape(first_date)} to "
+            f"{_tex_escape(last_date)}" + r" \\"
+        )
     lines.append(
         r"  \textcolor{critical}{Critical} & "
         + str(critical)
@@ -521,6 +756,24 @@ def _plan_to_latex(plan: dict) -> str:
     lines.append(
         r"  \textcolor{high}{High} & " + str(high) + r" \\"
     )
+    if kev_total:
+        lines.append(
+            r"  \textcolor{critical}{CISA KEV (actively exploited)} & "
+            + str(kev_total)
+            + r" \\"
+        )
+    if overdue:
+        lines.append(
+            r"  \textcolor{slaoverdue}{SLA Overdue} & "
+            + str(overdue)
+            + r" \\"
+        )
+    if at_risk_count:
+        lines.append(
+            r"  \textcolor{slaatrisk}{SLA At Risk} & "
+            + str(at_risk_count)
+            + r" \\"
+        )
     lines.append(r"\end{tabular}")
     lines.append(r"\vspace{1.5em}")
     lines.append("")
@@ -528,7 +781,14 @@ def _plan_to_latex(plan: dict) -> str:
     for phase in phases:
         phase_num = phase.get("phase", "?")
         window = _tex_escape(str(phase.get("window", "ad-hoc")))
-        lines.append(f"\\section*{{Phase {phase_num} --- {window}}}")
+        sched = phase.get("scheduled_date", "")
+        time_range = phase.get("time_range", "")
+        header_parts = [f"Phase {phase_num} --- {window}"]
+        if sched:
+            header_parts.append(f"--- {_tex_escape(sched)}")
+        if time_range:
+            header_parts.append(f"({_tex_escape(time_range)})")
+        lines.append(f"\\section*{{{' '.join(header_parts)}}}")
         lines.append(r"\addcontentsline{toc}{section}{Phase "
                       + str(phase_num) + "}")
         lines.append("")
@@ -552,13 +812,39 @@ def _plan_to_latex(plan: dict) -> str:
             justification = _tex_escape(u.get("justification", "N/A"))
             rollback = _tex_escape(u.get("rollback_plan", "N/A"))
             downtime = _tex_escape(u.get("estimated_downtime", "TBD"))
+            sched_date = _tex_escape(u.get("scheduled_date", "TBD"))
+            deadline = _tex_escape(u.get("patch_deadline", "N/A"))
+            sla = u.get("sla_status", "ON_TRACK")
+            sla_badge = _SLA_BADGE_LATEX.get(sla, sla)
+
+            kev = u.get("kev_listed", False)
+            epss_val = u.get("epss_score", 0.0)
+            epss_pctl = u.get("epss_percentile", 0.0)
 
             lines.append(f"\\textbf{{System}} & \\textbf{{{system} --- {cve_id}}}" + r" \\")
+            if kev:
+                lines.append(
+                    r"CISA KEV & \colorbox{critical}{\textcolor{white}"
+                    r"{\textbf{\ ACTIVELY EXPLOITED\ }}} \\"
+                )
             lines.append(f"Action & {action}" + r" \\")
             lines.append(
                 f"Risk Tier & \\textcolor{{{color}}}{{\\textbf{{{_tex_escape(tier)}}}}}"
                 f" (score: {score})" + r" \\"
             )
+            if epss_val > 0:
+                epss_color = "critical" if epss_val >= 0.5 else (
+                    "high" if epss_val >= 0.2 else "black"
+                )
+                epss_str = f"{epss_val:.1%}".replace("%", r"\%")
+                pctl_str = f"{epss_pctl:.1%}".replace("%", r"\%")
+                lines.append(
+                    f"EPSS & \\textcolor{{{epss_color}}}"
+                    f"{{\\textbf{{{epss_str}}}}} probability of "
+                    f"exploitation (percentile: {pctl_str})" + r" \\"
+                )
+            lines.append(f"Scheduled & {sched_date}" + r" \\")
+            lines.append(f"SLA Deadline & {deadline} \\hfill {sla_badge}" + r" \\")
             lines.append(f"Justification & {justification}" + r" \\")
             lines.append(f"Rollback & {rollback}" + r" \\")
             lines.append(f"Est.\\ Downtime & {downtime}" + r" \\")

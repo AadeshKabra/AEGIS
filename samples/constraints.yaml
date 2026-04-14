@@ -17,3 +17,9 @@ constraints:
     max_parallel_upgrades: 2
 
   rollback_policy: "mandatory"
+
+  patching_sla:
+    CRITICAL: 3
+    HIGH: 14
+    MEDIUM: 30
+    LOW: 90

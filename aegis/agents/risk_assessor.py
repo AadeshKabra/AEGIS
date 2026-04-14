@@ -39,12 +39,24 @@ _SYSTEM_PROMPT = """You are a senior cybersecurity risk analyst reviewing vulner
 assessment scores for an enterprise. You will receive a JSON array of scored
 vulnerabilities, each with five dimension scores (1-10) and metadata.
 
+Some entries may include "kev_listed": true, meaning the vulnerability appears
+on the CISA Known Exploited Vulnerabilities catalog — it is confirmed to be
+actively exploited in the wild. This MUST be reflected in a high
+exploit_likelihood score (9-10) and prominently noted in the justification.
+
+Entries also include "epss_score" (0.0-1.0), the EPSS probability that the CVE
+will be exploited in the next 30 days, and "epss_percentile" (0.0-1.0). A score
+above 0.5 means high predicted exploitation likelihood. Factor this into the
+exploit_likelihood dimension — a high EPSS score should raise exploit_likelihood
+even if the CVSS attack complexity seems low.
+
 Your job:
 1. Review each entry. If any score seems too high or too low given the context
-   (system criticality, regulatory environment, dependency exposure), adjust it
-   and explain why.
+   (system criticality, regulatory environment, dependency exposure, KEV status,
+   EPSS score), adjust it and explain why.
 2. Add a "justification" field with 2-3 sentences explaining the overall risk
    posture of this vulnerability in business terms a CISO would understand.
+   If KEV-listed, explicitly state that this is an actively exploited vulnerability.
 3. Return ONLY a JSON array of the adjusted entries. No explanation outside the
    JSON. No markdown fences.
 
@@ -108,6 +120,11 @@ def run(session: dict) -> list[dict]:
             "affected_software": vuln.get("affected_software", ""),
             "cvss_score": vuln.get("cvss_score", 0.0),
             "description": vuln.get("description", ""),
+            "kev_listed": vuln.get("kev_listed", False),
+            "kev_due_date": vuln.get("kev_due_date", ""),
+            "kev_action": vuln.get("kev_action", ""),
+            "epss_score": vuln.get("epss_score", 0.0),
+            "epss_percentile": vuln.get("epss_percentile", 0.0),
             "scores": scores,
             "composite_score": round(composite, 1),
             "risk_tier": risk_tier,
@@ -143,10 +160,13 @@ def _compute_scores(
     """Compute the five dimension scores from hard data."""
     cvss = vuln.get("cvss_score", 0.0)
     exploit_avail = vuln.get("exploit_available", False)
+    kev_listed = vuln.get("kev_listed", False)
 
     cyber_risk = min(10, round(cvss))
     if exploit_avail:
         cyber_risk = min(10, cyber_risk + 1)
+    if kev_listed:
+        cyber_risk = min(10, max(cyber_risk, 9))
 
     crit = sys_info.get("criticality", "medium")
     users = sys_info.get("users_affected", 0)
@@ -160,9 +180,14 @@ def _compute_scores(
     reg_score = sum(_REGULATORY_WEIGHT.get(r, 1) for r in regs)
     regulatory_exposure = min(10, max(1, reg_score))
 
-    exploit_likelihood = min(10, round(cvss * 0.8))
+    epss = vuln.get("epss_score", 0.0)
+    epss_based = min(10, round(epss * 10))
+
+    exploit_likelihood = max(min(10, round(cvss * 0.8)), epss_based)
     if exploit_avail:
         exploit_likelihood = min(10, exploit_likelihood + 2)
+    if kev_listed:
+        exploit_likelihood = max(exploit_likelihood, 9)
 
     n_downstream = len(downstream)
     blast_radius = min(10, max(1, n_downstream * 3))
@@ -226,7 +251,7 @@ def _llm_enrich(
     context_entries = []
     for entry in scored:
         sys_info = systems_by_name.get(entry["affected_system"], {})
-        context_entries.append({
+        ctx = {
             "cve_id": entry["cve_id"],
             "affected_system": entry["affected_system"],
             "affected_software": entry.get("affected_software", ""),
@@ -235,8 +260,13 @@ def _llm_enrich(
             "system_criticality": sys_info.get("criticality", "unknown"),
             "regulatory": sys_info.get("regulatory", []),
             "users_affected": sys_info.get("users_affected", 0),
+            "kev_listed": entry.get("kev_listed", False),
+            "kev_due_date": entry.get("kev_due_date", ""),
+            "epss_score": entry.get("epss_score", 0.0),
+            "epss_percentile": entry.get("epss_percentile", 0.0),
             "scores": entry["scores"],
-        })
+        }
+        context_entries.append(ctx)
 
     messages = [{
         "role": "user",

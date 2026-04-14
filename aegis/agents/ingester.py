@@ -19,6 +19,8 @@ from aegis.utils.llm_client import LLMClient
 from aegis.utils.llm_json import parse_json_array_from_llm
 from aegis.utils import terminal_ui as ui
 from aegis.utils import config as cfg
+from aegis.utils import kev as kev_catalog
+from aegis.utils import epss as epss_catalog
 
 NVD_API_BASE = "https://services.nvd.nist.gov/rest/json/cves/2.0"
 
@@ -98,9 +100,20 @@ def run(inventory_path: str, session: dict) -> list[dict]:
             for vuln in triaged:
                 vuln["affected_system"] = sys_name
                 vuln["affected_software"] = f"{sw_name} {sw_version}"
+                kev_catalog.enrich_vuln(vuln)
                 all_vulns.append(vuln)
 
     all_vulns = _dedupe_vulns(all_vulns)
+
+    kev_count = sum(1 for v in all_vulns if v.get("kev_listed"))
+    if kev_count:
+        ui.print_info(
+            f"[bold red]CISA KEV:[/bold red] {kev_count} vulnerability/vulnerabilities "
+            f"are on the Known Exploited Vulnerabilities list."
+        )
+
+    epss_catalog.bulk_enrich(all_vulns)
+
     session["vulnerabilities"] = all_vulns
     ui.print_info(f"Ingestion complete — {len(all_vulns)} matched vulnerability/vulnerabilities.")
     return all_vulns
