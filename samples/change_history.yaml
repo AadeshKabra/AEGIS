@@ -1,0 +1,134 @@
+systems:
+  - name: "payment-gateway"
+    last_patched: "2025-11-15"
+    patch_frequency: "monthly"
+    incidents:
+      - date: "2025-09-22"
+        type: "security"
+        severity: "high"
+        description: "Unauthorized access attempt exploiting Apache path traversal (CVE-2021-41773)"
+      - date: "2025-06-10"
+        type: "outage"
+        severity: "critical"
+        description: "Failed OpenSSL upgrade caused TLS handshake failures for 4 hours"
+    past_upgrades:
+      - date: "2025-11-15"
+        component: "apache-httpd"
+        from_version: "2.4.48"
+        to_version: "2.4.49"
+        outcome: "success"
+        downtime_minutes: 15
+      - date: "2025-06-10"
+        component: "openssl"
+        from_version: "1.1.1j"
+        to_version: "1.1.1k"
+        outcome: "rollback"
+        downtime_minutes: 240
+
+  - name: "user-database"
+    last_patched: "2026-01-20"
+    patch_frequency: "quarterly"
+    incidents:
+      - date: "2025-08-05"
+        type: "security"
+        severity: "medium"
+        description: "Brute-force login attempts detected against PostgreSQL from internal subnet"
+    past_upgrades:
+      - date: "2026-01-20"
+        component: "postgresql"
+        from_version: "13.3"
+        to_version: "13.4"
+        outcome: "success"
+        downtime_minutes: 45
+      - date: "2025-07-12"
+        component: "openssl"
+        from_version: "1.1.1i"
+        to_version: "1.1.1k"
+        outcome: "success"
+        downtime_minutes: 10
+
+  - name: "analytics-dashboard"
+    last_patched: "2025-08-01"
+    patch_frequency: "quarterly"
+    incidents:
+      - date: "2025-12-15"
+        type: "security"
+        severity: "critical"
+        description: "Log4Shell exploitation attempt detected in Nginx access logs"
+    past_upgrades:
+      - date: "2025-08-01"
+        component: "nginx"
+        from_version: "1.21.0"
+        to_version: "1.21.3"
+        outcome: "success"
+        downtime_minutes: 5
+      - date: "2025-03-10"
+        component: "nodejs"
+        from_version: "16.10.0"
+        to_version: "16.13.0"
+        outcome: "success"
+        downtime_minutes: 20
+
+  - name: "regulatory-reporting"
+    last_patched: "2025-05-20"
+    patch_frequency: "semi-annual"
+    incidents:
+      - date: "2025-12-20"
+        type: "security"
+        severity: "critical"
+        description: "Log4Shell vulnerability confirmed exploitable in production Spring Boot stack"
+      - date: "2025-04-01"
+        type: "compliance"
+        severity: "high"
+        description: "SEC audit finding: outdated JDBC driver missing TLS 1.3 support"
+    past_upgrades:
+      - date: "2025-05-20"
+        component: "spring-boot"
+        from_version: "2.5.2"
+        to_version: "2.5.4"
+        outcome: "success"
+        downtime_minutes: 30
+      - date: "2024-11-10"
+        component: "postgresql-jdbc"
+        from_version: "42.2.20"
+        to_version: "42.2.24"
+        outcome: "success"
+        downtime_minutes: 10
+
+  - name: "customer-portal"
+    last_patched: "2025-10-05"
+    patch_frequency: "monthly"
+    incidents:
+      - date: "2025-11-18"
+        type: "security"
+        severity: "high"
+        description: "Jackson-databind deserialization attack blocked by WAF rule"
+      - date: "2025-07-22"
+        type: "outage"
+        severity: "medium"
+        description: "Tomcat thread exhaustion during peak traffic; required restart"
+    past_upgrades:
+      - date: "2025-10-05"
+        component: "apache-tomcat"
+        from_version: "9.0.48"
+        to_version: "9.0.50"
+        outcome: "success"
+        downtime_minutes: 20
+      - date: "2025-10-05"
+        component: "openssl"
+        from_version: "1.1.1j"
+        to_version: "1.1.1k"
+        outcome: "success"
+        downtime_minutes: 10
+
+  - name: "internal-wiki"
+    last_patched: "2025-03-15"
+    patch_frequency: "annual"
+    incidents: []
+    past_upgrades:
+      - date: "2025-03-15"
+        component: "confluence"
+        from_version: "7.12.0"
+        to_version: "7.13.0"
+        outcome: "success"
+        downtime_minutes: 60

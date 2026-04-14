@@ -1,0 +1,75 @@
+systems:
+  - name: "payment-gateway"
+    network_zone: "dmz"
+    data_classification: "confidential"
+    rto_hours: 1
+    rpo_hours: 0.5
+    architecture_notes: >
+      Runs behind AWS ALB with auto-scaling (2-6 instances).
+      Directly handles PCI cardholder data and tokenization.
+      Communicates with user-database over private subnet.
+    known_issues:
+      - "TLS 1.0 still enabled for legacy POS terminal compatibility"
+      - "Apache mod_lua module enabled but unused — potential attack surface"
+
+  - name: "user-database"
+    network_zone: "internal"
+    data_classification: "restricted"
+    rto_hours: 0.5
+    rpo_hours: 0.25
+    architecture_notes: >
+      Primary PostgreSQL cluster with streaming replication.
+      Stores PII, credentials, and financial records for all customers.
+      No direct internet exposure; accessed only via application tier.
+    known_issues:
+      - "pg_hba.conf allows password auth from legacy app subnet"
+
+  - name: "analytics-dashboard"
+    network_zone: "internal"
+    data_classification: "internal"
+    rto_hours: 8
+    rpo_hours: 4
+    architecture_notes: >
+      Node.js frontend with Nginx reverse proxy.
+      Reads aggregated data from user-database replica.
+      Used by internal analysts; not customer-facing.
+    known_issues:
+      - "Log4j used for server-side logging despite Node.js stack"
+      - "No WAF in front of Nginx reverse proxy"
+
+  - name: "regulatory-reporting"
+    network_zone: "internal"
+    data_classification: "restricted"
+    rto_hours: 4
+    rpo_hours: 1
+    architecture_notes: >
+      Spring Boot batch processing system running nightly.
+      Generates SEC, SOX, and GDPR compliance reports.
+      Connected to data warehouse and user-database read replica.
+    known_issues:
+      - "Still running Log4j 2.14.1 in production"
+      - "JDBC connection pool configured without SSL enforcement"
+
+  - name: "customer-portal"
+    network_zone: "internet_facing"
+    data_classification: "confidential"
+    rto_hours: 2
+    rpo_hours: 1
+    architecture_notes: >
+      Apache Tomcat-based web application serving 80k+ customers.
+      Handles account management, billing, and support tickets.
+      Sits behind CloudFront CDN with origin shield.
+    known_issues:
+      - "Jackson-databind polymorphic deserialization not restricted"
+      - "Session timeout set to 24 hours — excessive for financial portal"
+
+  - name: "internal-wiki"
+    network_zone: "isolated"
+    data_classification: "internal"
+    rto_hours: 24
+    rpo_hours: 12
+    architecture_notes: >
+      Confluence instance on a single VM.
+      Used for internal documentation and runbooks.
+      No external access; VPN-only.
+    known_issues: []

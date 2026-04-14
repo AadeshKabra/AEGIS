@@ -50,12 +50,27 @@ above 0.5 means high predicted exploitation likelihood. Factor this into the
 exploit_likelihood dimension — a high EPSS score should raise exploit_likelihood
 even if the CVSS attack complexity seems low.
 
+Entries include internal system documentation context:
+- "network_zone": where the system sits (internet_facing, dmz, internal, isolated).
+  Internet-facing and DMZ systems have a wider attack surface — factor into
+  exploit_likelihood and cyber_risk.
+- "data_classification": sensitivity of data handled (restricted, confidential,
+  internal, public). Restricted/confidential data raises business_impact.
+- "rto_hours": Recovery Time Objective. A low RTO (e.g. 1 hour) means the system
+  is highly availability-sensitive — factor into business_impact.
+- "incident_count" / "security_incident_count": history of past incidents.
+  Systems with prior security incidents face elevated exploit_likelihood.
+- "known_issues": existing tech debt or misconfigurations that amplify risk.
+- "last_patched": when the system was last patched. Stale patching increases risk.
+
 Your job:
 1. Review each entry. If any score seems too high or too low given the context
    (system criticality, regulatory environment, dependency exposure, KEV status,
-   EPSS score), adjust it and explain why.
+   EPSS score, network zone, data classification, incident history), adjust it
+   and explain why.
 2. Add a "justification" field with 2-3 sentences explaining the overall risk
    posture of this vulnerability in business terms a CISO would understand.
+   Reference network exposure, data sensitivity, and incident history when relevant.
    If KEV-listed, explicitly state that this is an actively exploited vulnerability.
 3. Return ONLY a JSON array of the adjusted entries. No explanation outside the
    JSON. No markdown fences.
@@ -101,6 +116,7 @@ def run(session: dict) -> list[dict]:
         s["name"]: s for s in inventory.get("systems", [])
     }
     dependents = _build_dependents_index(dep_map)
+    arch_data = session.get("architecture", {})
 
     ui.print_info(f"Scoring {len(vulns)} vulnerability/vulnerabilities across 5 dimensions...")
 
@@ -109,6 +125,8 @@ def run(session: dict) -> list[dict]:
         sys_name = vuln.get("affected_system", "")
         sys_info = systems_by_name.get(sys_name, {})
         downstream = dependents.get(sys_name, [])
+        arch_ctx = arch_data.get(sys_name, {})
+        vuln.setdefault("known_issues", arch_ctx.get("known_issues", []))
 
         scores = _compute_scores(vuln, sys_info, downstream)
         composite = _composite_score(scores)
@@ -125,6 +143,14 @@ def run(session: dict) -> list[dict]:
             "kev_action": vuln.get("kev_action", ""),
             "epss_score": vuln.get("epss_score", 0.0),
             "epss_percentile": vuln.get("epss_percentile", 0.0),
+            "network_zone": vuln.get("network_zone", "unknown"),
+            "data_classification": vuln.get("data_classification", "internal"),
+            "rto_hours": vuln.get("rto_hours", 24),
+            "last_patched": vuln.get("last_patched", ""),
+            "incident_count": vuln.get("incident_count", 0),
+            "security_incident_count": vuln.get("security_incident_count", 0),
+            "rollback_count": vuln.get("rollback_count", 0),
+            "avg_downtime_minutes": vuln.get("avg_downtime_minutes", 0),
             "scores": scores,
             "composite_score": round(composite, 1),
             "risk_tier": risk_tier,
@@ -133,7 +159,10 @@ def run(session: dict) -> list[dict]:
 
     scored.sort(key=lambda x: x["composite_score"], reverse=True)
 
-    scored = _llm_enrich(scored, systems_by_name, dep_map)
+    session_arch = session.get("architecture", {})
+    session_hist = session.get("change_history", {})
+    scored = _llm_enrich(scored, systems_by_name, dep_map,
+                         session_arch, session_hist)
 
     for entry in scored:
         entry["composite_score"] = round(
@@ -152,6 +181,21 @@ def run(session: dict) -> list[dict]:
 # Deterministic scoring                                                #
 # ------------------------------------------------------------------ #
 
+_NETWORK_ZONE_BOOST = {
+    "internet_facing": 2,
+    "dmz": 2,
+    "internal": 0,
+    "isolated": -1,
+}
+
+_DATA_CLASS_BOOST = {
+    "restricted": 2,
+    "confidential": 1,
+    "internal": 0,
+    "public": 0,
+}
+
+
 def _compute_scores(
     vuln: dict,
     sys_info: dict,
@@ -162,11 +206,19 @@ def _compute_scores(
     exploit_avail = vuln.get("exploit_available", False)
     kev_listed = vuln.get("kev_listed", False)
 
+    network_zone = vuln.get("network_zone", "unknown")
+    data_class = vuln.get("data_classification", "internal")
+    known_issues = vuln.get("known_issues", [])
+    security_incidents = vuln.get("security_incident_count", 0)
+    rto = vuln.get("rto_hours", 24)
+
     cyber_risk = min(10, round(cvss))
     if exploit_avail:
         cyber_risk = min(10, cyber_risk + 1)
     if kev_listed:
         cyber_risk = min(10, max(cyber_risk, 9))
+    if isinstance(known_issues, list) and len(known_issues) > 0:
+        cyber_risk = min(10, cyber_risk + 1)
 
     crit = sys_info.get("criticality", "medium")
     users = sys_info.get("users_affected", 0)
@@ -174,6 +226,9 @@ def _compute_scores(
     if users > 10000:
         business_impact = min(10, business_impact + 2)
     elif users > 1000:
+        business_impact = min(10, business_impact + 1)
+    business_impact = min(10, business_impact + _DATA_CLASS_BOOST.get(data_class, 0))
+    if rto <= 1:
         business_impact = min(10, business_impact + 1)
 
     regs = sys_info.get("regulatory", [])
@@ -188,6 +243,11 @@ def _compute_scores(
         exploit_likelihood = min(10, exploit_likelihood + 2)
     if kev_listed:
         exploit_likelihood = max(exploit_likelihood, 9)
+    exploit_likelihood = min(
+        10, exploit_likelihood + _NETWORK_ZONE_BOOST.get(network_zone, 0)
+    )
+    if security_incidents > 0:
+        exploit_likelihood = min(10, exploit_likelihood + 1)
 
     n_downstream = len(downstream)
     blast_radius = min(10, max(1, n_downstream * 3))
@@ -243,14 +303,20 @@ def _llm_enrich(
     scored: list[dict],
     systems_by_name: dict,
     dep_map: dict,
+    session_arch: dict | None = None,
+    session_hist: dict | None = None,
 ) -> list[dict]:
     """Ask the LLM to review scores and add qualitative justifications."""
+    session_arch = session_arch or {}
+    session_hist = session_hist or {}
     if not scored:
         return scored
 
     context_entries = []
     for entry in scored:
         sys_info = systems_by_name.get(entry["affected_system"], {})
+        arch_ctx = session_arch.get(entry["affected_system"], {})
+        hist_ctx = session_hist.get(entry["affected_system"], {})
         ctx = {
             "cve_id": entry["cve_id"],
             "affected_system": entry["affected_system"],
@@ -264,6 +330,14 @@ def _llm_enrich(
             "kev_due_date": entry.get("kev_due_date", ""),
             "epss_score": entry.get("epss_score", 0.0),
             "epss_percentile": entry.get("epss_percentile", 0.0),
+            "network_zone": entry.get("network_zone", "unknown"),
+            "data_classification": entry.get("data_classification", "internal"),
+            "rto_hours": entry.get("rto_hours", 24),
+            "last_patched": entry.get("last_patched", ""),
+            "incident_count": entry.get("incident_count", 0),
+            "security_incident_count": entry.get("security_incident_count", 0),
+            "known_issues": arch_ctx.get("known_issues", []),
+            "rollback_count": hist_ctx.get("rollback_count", 0),
             "scores": entry["scores"],
         }
         context_entries.append(ctx)

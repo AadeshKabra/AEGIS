@@ -21,6 +21,7 @@ from aegis.utils import terminal_ui as ui
 from aegis.utils import config as cfg
 from aegis.utils import kev as kev_catalog
 from aegis.utils import epss as epss_catalog
+from aegis.utils import internal_docs
 
 NVD_API_BASE = "https://services.nvd.nist.gov/rest/json/cves/2.0"
 
@@ -71,6 +72,14 @@ def run(inventory_path: str, session: dict) -> list[dict]:
         session["constraints"] = _load_yaml(constraints_path)
         ui.print_info(f"Loaded constraints from {constraints_path}")
 
+    arch_path = _find_sibling_file(inventory_path, "architecture.yaml")
+    if arch_path:
+        session["architecture"] = internal_docs.load_architecture(arch_path)
+
+    hist_path = _find_sibling_file(inventory_path, "change_history.yaml")
+    if hist_path:
+        session["change_history"] = internal_docs.load_change_history(hist_path)
+
     systems = inventory.get("systems", [])
     ui.print_info(f"Inventory loaded — {len(systems)} system(s) to scan.")
 
@@ -113,6 +122,21 @@ def run(inventory_path: str, session: dict) -> list[dict]:
         )
 
     epss_catalog.bulk_enrich(all_vulns)
+
+    arch = session.get("architecture", {})
+    history = session.get("change_history", {})
+    for vuln in all_vulns:
+        sys_name = vuln.get("affected_system", "")
+        arch_ctx = internal_docs.get_arch_context(sys_name, arch)
+        vuln["network_zone"] = arch_ctx.get("network_zone", "unknown")
+        vuln["data_classification"] = arch_ctx.get("data_classification", "internal")
+        vuln["rto_hours"] = arch_ctx.get("rto_hours", 24)
+        hist_ctx = internal_docs.get_history_context(sys_name, history)
+        vuln["last_patched"] = hist_ctx.get("last_patched", "")
+        vuln["incident_count"] = hist_ctx.get("incident_count", 0)
+        vuln["security_incident_count"] = hist_ctx.get("security_incident_count", 0)
+        vuln["rollback_count"] = hist_ctx.get("rollback_count", 0)
+        vuln["avg_downtime_minutes"] = hist_ctx.get("avg_downtime_minutes", 0)
 
     session["vulnerabilities"] = all_vulns
     ui.print_info(f"Ingestion complete — {len(all_vulns)} matched vulnerability/vulnerabilities.")

@@ -35,13 +35,31 @@ patch_deadline (the SLA deadline by which the patch MUST be applied).
 Entries also include epss_score (0-1 probability of exploitation in 30 days)
 and whether the CVE is on the CISA KEV list (kev_listed).
 
+Entries also carry internal system documentation context:
+- "network_zone": internet_facing / dmz / internal / isolated. Internet-facing
+  and DMZ systems need faster remediation due to wider exposure.
+- "data_classification": restricted / confidential / internal / public.
+  Restricted and confidential systems handle sensitive data.
+- "last_patched": when the system was last patched. If stale, note the risk.
+- "days_since_patch": number of days since last patch (if available).
+- "incident_count": total past incidents; "security_incident_count": security-
+  specific incidents. Systems with prior incidents are higher priority.
+- "rollback_count": how many past upgrades required rollback. If > 0, the
+  rollback_plan should be more cautious.
+- "avg_downtime_minutes": average historical downtime during past upgrades.
+  Use this to inform estimated_downtime.
+
 For each upgrade entry, add:
 1. "justification" — 2-3 sentences explaining WHY this upgrade is scheduled in
    this phase and at this priority. Reference the scheduled date, whether it
-   meets or misses the SLA deadline, and the EPSS probability if significant
-   (above 0.3). Use language a CISO or VP of Engineering would understand.
+   meets or misses the SLA deadline, the EPSS probability if significant
+   (above 0.3), and any relevant internal documentation context (network zone,
+   data sensitivity, incident history, patch staleness). Use language a CISO or
+   VP of Engineering would understand.
 2. "rollback_plan" — 1-2 sentences on how to revert if the upgrade causes issues.
+   If the system has rollback history, note extra caution.
 3. "estimated_downtime" — a brief estimate like "15 min", "1 hour", "< 5 min".
+   Use avg_downtime_minutes from historical data when available.
 
 Return ONLY a JSON array of the upgrade entries (flattened, not grouped by phase).
 No explanation. No markdown. Raw JSON only.
@@ -135,11 +153,19 @@ def _make_upgrade_entry(
     today: date,
     sla_days: dict[str, int],
 ) -> dict:
-    """Build a single upgrade entry dict with dates and KEV info."""
+    """Build a single upgrade entry dict with dates, KEV info, and internal doc context."""
     tier = item.get("risk_tier", "UNKNOWN")
     deadline = _compute_deadline(item, today, sla_days)
     sla_status = _sla_status(scheduled_date, deadline)
     kev = item.get("kev_listed", False)
+
+    last_patched = item.get("last_patched", "")
+    days_since = None
+    if last_patched:
+        try:
+            days_since = (today - date.fromisoformat(last_patched)).days
+        except ValueError:
+            pass
 
     return {
         "system": item.get("affected_system", item.get("system", "")),
@@ -155,6 +181,14 @@ def _make_upgrade_entry(
         "kev_listed": kev,
         "epss_score": item.get("epss_score", 0.0),
         "epss_percentile": item.get("epss_percentile", 0.0),
+        "network_zone": item.get("network_zone", "unknown"),
+        "data_classification": item.get("data_classification", "internal"),
+        "last_patched": last_patched,
+        "days_since_patch": days_since,
+        "incident_count": item.get("incident_count", 0),
+        "security_incident_count": item.get("security_incident_count", 0),
+        "rollback_count": item.get("rollback_count", 0),
+        "avg_downtime_minutes": item.get("avg_downtime_minutes", 0),
         "justification": "",
         "rollback_plan": "",
         "estimated_downtime": "",
@@ -456,11 +490,21 @@ def _llm_enrich_plan(
             for u in phase.get("upgrades", []):
                 if not u.get("justification"):
                     sla_note = f" SLA deadline: {u.get('patch_deadline', 'N/A')}."
+                    nz = u.get("network_zone", "")
+                    nz_note = (
+                        f" System is {nz.replace('_', ' ')}."
+                        if nz in ("internet_facing", "dmz") else ""
+                    )
+                    days_since = u.get("days_since_patch")
+                    patch_note = (
+                        f" Last patched {days_since} days ago."
+                        if isinstance(days_since, int) else ""
+                    )
                     u["justification"] = (
                         f"{u['risk_tier']} priority: composite score "
                         f"{u['composite_score']}. Scheduled for "
                         f"{u.get('scheduled_date', 'TBD')}."
-                        f"{sla_note}"
+                        f"{sla_note}{nz_note}{patch_note}"
                     )
                 if not u.get("rollback_plan"):
                     u["rollback_plan"] = "Revert to previous version and validate."
@@ -508,6 +552,9 @@ def _build_summary(phases: list[dict], today: date | None = None) -> str:
     overdue = 0
     at_risk = 0
     kev_count = 0
+    internet_facing = 0
+    stale_patch_systems: set[str] = set()
+    incident_systems: set[str] = set()
     systems: set[str] = set()
     for phase in phases:
         for u in phase.get("upgrades", []):
@@ -523,6 +570,14 @@ def _build_summary(phases: list[dict], today: date | None = None) -> str:
                 at_risk += 1
             if u.get("kev_listed"):
                 kev_count += 1
+            nz = u.get("network_zone", "")
+            if nz in ("internet_facing", "dmz"):
+                internet_facing += 1
+            days_since = u.get("days_since_patch")
+            if isinstance(days_since, int) and days_since > 180:
+                stale_patch_systems.add(u.get("system", ""))
+            if u.get("security_incident_count", 0) > 0:
+                incident_systems.add(u.get("system", ""))
             systems.add(u.get("system", ""))
 
     date_range = ""
@@ -557,6 +612,20 @@ def _build_summary(phases: list[dict], today: date | None = None) -> str:
     if at_risk:
         lines.append(
             f"  CAUTION: {at_risk} upgrade(s) scheduled within 2 days of SLA deadline."
+        )
+    if internet_facing:
+        lines.append(
+            f"  EXPOSURE: {internet_facing} upgrade(s) on internet-facing/DMZ systems."
+        )
+    if stale_patch_systems:
+        lines.append(
+            f"  PATCH HYGIENE: {len(stale_patch_systems)} system(s) not patched in over 180 days: "
+            f"{', '.join(sorted(stale_patch_systems))}."
+        )
+    if incident_systems:
+        lines.append(
+            f"  INCIDENT HISTORY: {len(incident_systems)} system(s) with prior security incidents: "
+            f"{', '.join(sorted(incident_systems))}."
         )
     return "\n".join(lines)
 
@@ -606,6 +675,9 @@ def _plan_to_markdown(plan: dict) -> str:
                 badges += " ⚠️ **OVERDUE**"
             elif sla == "AT_RISK":
                 badges += " ⏳ **AT RISK**"
+            nz = u.get("network_zone", "")
+            if nz in ("internet_facing", "dmz"):
+                badges += " 🌐 **EXPOSED**"
 
             lines.append(f"### {u.get('system', '?')} — {u.get('cve_id', '?')}{badges}")
             lines.append(f"- **Action:** {u.get('action', 'N/A')}")
@@ -616,6 +688,29 @@ def _plan_to_markdown(plan: dict) -> str:
                 lines.append(f"- **EPSS:** {epss:.1%} probability of exploitation (percentile: {pctl:.1%})")
             if u.get("kev_listed"):
                 lines.append(f"- **CISA KEV:** Actively exploited — mandatory remediation")
+
+            nz_label = u.get("network_zone", "unknown").replace("_", " ").title()
+            dc_label = u.get("data_classification", "internal").replace("_", " ").title()
+            lines.append(f"- **Network Zone:** {nz_label} | **Data Classification:** {dc_label}")
+
+            days_since = u.get("days_since_patch")
+            last_p = u.get("last_patched", "")
+            if last_p:
+                patch_note = f"{last_p}"
+                if isinstance(days_since, int):
+                    patch_note += f" ({days_since} days ago)"
+                lines.append(f"- **Last Patched:** {patch_note}")
+
+            sec_inc = u.get("security_incident_count", 0)
+            rb_count = u.get("rollback_count", 0)
+            if sec_inc or rb_count:
+                parts = []
+                if sec_inc:
+                    parts.append(f"{sec_inc} security incident(s)")
+                if rb_count:
+                    parts.append(f"{rb_count} past rollback(s)")
+                lines.append(f"- **History:** {'; '.join(parts)}")
+
             lines.append(f"- **Scheduled:** {u.get('scheduled_date', 'TBD')}")
             lines.append(f"- **SLA Deadline:** {u.get('patch_deadline', 'N/A')}")
             lines.append(f"- **Justification:** {u.get('justification', 'N/A')}")
@@ -733,6 +828,18 @@ def _plan_to_latex(plan: dict) -> str:
         1 for p in phases for u in p.get("upgrades", [])
         if u.get("kev_listed")
     )
+    exposed_count = sum(
+        1 for p in phases for u in p.get("upgrades", [])
+        if u.get("network_zone") in ("internet_facing", "dmz")
+    )
+    stale_systems = {
+        u.get("system", "") for p in phases for u in p.get("upgrades", [])
+        if isinstance(u.get("days_since_patch"), int) and u["days_since_patch"] > 180
+    }
+    incident_systems = {
+        u.get("system", "") for p in phases for u in p.get("upgrades", [])
+        if u.get("security_incident_count", 0) > 0
+    }
     systems = {u.get("system", "") for p in phases for u in p.get("upgrades", [])}
 
     first_date = phases[0].get("scheduled_date", "") if phases else ""
@@ -773,6 +880,24 @@ def _plan_to_latex(plan: dict) -> str:
             r"  \textcolor{slaatrisk}{SLA At Risk} & "
             + str(at_risk_count)
             + r" \\"
+        )
+    if exposed_count:
+        lines.append(
+            r"  \textcolor{high}{Internet-facing / DMZ} & "
+            + str(exposed_count)
+            + r" \\"
+        )
+    if stale_systems:
+        lines.append(
+            r"  \textcolor{slaoverdue}{Stale patch ($>$180 days)} & "
+            + str(len(stale_systems))
+            + r" system(s) \\"
+        )
+    if incident_systems:
+        lines.append(
+            r"  \textcolor{high}{Prior security incidents} & "
+            + str(len(incident_systems))
+            + r" system(s) \\"
         )
     lines.append(r"\end{tabular}")
     lines.append(r"\vspace{1.5em}")
@@ -821,6 +946,15 @@ def _plan_to_latex(plan: dict) -> str:
             epss_val = u.get("epss_score", 0.0)
             epss_pctl = u.get("epss_percentile", 0.0)
 
+            nz_raw = u.get("network_zone", "unknown")
+            nz_label = _tex_escape(nz_raw.replace("_", " ").title())
+            dc_raw = u.get("data_classification", "internal")
+            dc_label = _tex_escape(dc_raw.replace("_", " ").title())
+            last_p = u.get("last_patched", "")
+            days_since = u.get("days_since_patch")
+            sec_inc = u.get("security_incident_count", 0)
+            rb_count = u.get("rollback_count", 0)
+
             lines.append(f"\\textbf{{System}} & \\textbf{{{system} --- {cve_id}}}" + r" \\")
             if kev:
                 lines.append(
@@ -843,6 +977,37 @@ def _plan_to_latex(plan: dict) -> str:
                     f"{{\\textbf{{{epss_str}}}}} probability of "
                     f"exploitation (percentile: {pctl_str})" + r" \\"
                 )
+
+            nz_color = "high" if nz_raw in ("internet_facing", "dmz") else "black"
+            lines.append(
+                f"Network Zone & \\textcolor{{{nz_color}}}{{{nz_label}}} "
+                f"\\hfill Data: {dc_label}" + r" \\"
+            )
+
+            if last_p:
+                patch_text = _tex_escape(last_p)
+                if isinstance(days_since, int):
+                    age_color = "critical" if days_since > 180 else (
+                        "high" if days_since > 90 else "black"
+                    )
+                    patch_text += (
+                        f" \\hfill \\textcolor{{{age_color}}}"
+                        f"{{{days_since} days ago}}"
+                    )
+                lines.append(f"Last Patched & {patch_text}" + r" \\")
+
+            if sec_inc or rb_count:
+                hist_parts = []
+                if sec_inc:
+                    hist_parts.append(
+                        f"\\textcolor{{high}}{{{sec_inc} security incident(s)}}"
+                    )
+                if rb_count:
+                    hist_parts.append(
+                        f"\\textcolor{{high}}{{{rb_count} past rollback(s)}}"
+                    )
+                lines.append(f"History & {'; '.join(hist_parts)}" + r" \\")
+
             lines.append(f"Scheduled & {sched_date}" + r" \\")
             lines.append(f"SLA Deadline & {deadline} \\hfill {sla_badge}" + r" \\")
             lines.append(f"Justification & {justification}" + r" \\")
