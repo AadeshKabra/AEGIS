@@ -52,8 +52,7 @@ Orchestrator (intent routing)
 
 ```bash
 # Clone
-git clone https://github.com/HackedRico/obv-nara-box.git
-cd obv-nara-box
+git clone https://github.com/AadeshKabra/AEGIS.git
 
 # Create virtual environment
 python -m venv .venv

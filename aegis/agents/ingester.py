@@ -7,10 +7,13 @@ unified vulnerability list.
 """
 
 import json
+import logging
 import time
 import yaml
 import requests
 from pathlib import Path
+
+logger = logging.getLogger(__name__)
 
 from aegis.utils.llm_client import LLMClient
 from aegis.utils.llm_json import parse_json_array_from_llm
@@ -23,27 +26,18 @@ NVD_API_BASE = "https://services.nvd.nist.gov/rest/json/cves/2.0"
 _DELAY_WITH_KEY = 0.6
 _DELAY_WITHOUT_KEY = 6.5
 
-_TRIAGE_SYSTEM_PROMPT = """You are a senior vulnerability analyst.
-You will receive a list of CVE entries returned by the NVD API for a specific
-software component in an enterprise system. Some may be false positives
-(wrong product, already patched version, etc.).
-
-Your job:
-1. Filter out CVEs that do NOT actually affect the given software+version.
-2. For each genuine match, produce a structured JSON object.
-3. Return ONLY a JSON array. No explanation. No markdown. Raw JSON only.
-
-Each object must have exactly these keys:
-{
-  "cve_id": "CVE-2021-41773",
-  "cvss_score": 9.8,
-  "severity": "critical|high|medium|low",
-  "description": "one sentence describing the vulnerability",
-  "exploit_available": true or false,
-  "vendor_advisory": "URL if known, else empty string"
-}
-
-If none of the CVEs are genuine matches, return an empty array: []"""
+_TRIAGE_SYSTEM_PROMPT = (
+    "You are a vulnerability triage API. You receive CVEs and output JSON.\n"
+    "RESPOND WITH ONLY A JSON OBJECT. No text before or after.\n\n"
+    'Output format: {"results": [...]}\n'
+    "Each item in the array:\n"
+    '{"cve_id":"CVE-...","cvss_score":9.8,"severity":"critical","description":"...","exploit_available":false,"vendor_advisory":""}\n\n'
+    "Rules:\n"
+    "- Remove CVEs that do NOT affect the given software+version.\n"
+    "- severity must be one of: critical, high, medium, low\n"
+    '- If no CVEs match, return: {"results": []}\n'
+    "- Output ONLY the JSON object. No explanation."
+)
 
 
 def run(inventory_path: str, session: dict) -> list[dict]:
@@ -220,14 +214,35 @@ def _triage_cves(
         ),
     }]
 
-    try:
-        with ui.spinner(f"  LLM triaging {len(raw_cves)} CVE(s)..."):
-            raw = llm.chat(messages, system=_TRIAGE_SYSTEM_PROMPT, ollama_json=True)
-        triaged = parse_json_array_from_llm(raw)
-        return [v for v in triaged if isinstance(v, dict) and v.get("cve_id")]
-    except Exception:
-        ui.print_info("  LLM triage unavailable — using raw NVD data directly.")
-        return _fallback_normalize(raw_cves)
+    compact_cves = json.dumps(
+        [{"cve_id": c.get("cve_id"), "cvss_score": c.get("cvss_score"),
+          "severity": c.get("severity"), "description": c.get("description", "")[:200]}
+         for c in raw_cves],
+        indent=None,
+    )
+    messages[0]["content"] = (
+        f"Software: {sw_name} version {sw_version}\n\n"
+        f"Candidate CVEs:\n{compact_cves}\n\n"
+        'Return a JSON object: {{"results": [...]}} with only genuine matches.'
+    )
+
+    raw = None
+    MAX_ATTEMPTS = 2
+    for attempt in range(1, MAX_ATTEMPTS + 1):
+        try:
+            with ui.spinner(f"  LLM triaging {len(raw_cves)} CVE(s){'  (retry)' if attempt > 1 else ''}..."):
+                raw = llm.chat(messages, system=_TRIAGE_SYSTEM_PROMPT, ollama_json=True)
+            logger.debug("LLM triage raw response for %s %s: %.300s", sw_name, sw_version, raw)
+            triaged = parse_json_array_from_llm(raw)
+            return [v for v in triaged if isinstance(v, dict) and v.get("cve_id")]
+        except Exception as exc:
+            logger.warning(
+                "LLM triage attempt %d/%d failed for %s %s: %s  |  response preview: %.200s",
+                attempt, MAX_ATTEMPTS, sw_name, sw_version, exc, repr(raw),
+            )
+            if attempt == MAX_ATTEMPTS:
+                ui.print_info("  LLM triage failed — using raw NVD data directly.")
+                return _fallback_normalize(raw_cves)
 
 
 def _fallback_normalize(raw_cves: list[dict]) -> list[dict]:
