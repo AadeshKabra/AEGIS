@@ -8,3 +8,4 @@ dist/
 aegis_targets/
 .env.example
 *.key.env
+venv/

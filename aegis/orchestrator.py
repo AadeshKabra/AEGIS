@@ -19,7 +19,7 @@ _HELP_TEXT = """[bold white]AEGIS — Upgrade Prioritization Agent[/bold white]
   [bright_yellow]assess[/bright_yellow]                     Score vulnerabilities across risk dimensions
   [bright_green]plan[/bright_green]                       Generate a ranked upgrade schedule
   [bright_white]report[/bright_white]                     Display the full upgrade plan report
-  [white]export[/white] [dim]<file>[/dim]              Export plan as JSON or Markdown
+  [white]export[/white] [dim]<file>[/dim]              Export plan as JSON, LaTeX (.tex), or Markdown
   [white]status[/white]                     Show current session state
   [white]help[/white]                       Show this message
   [white]exit[/white] / [white]quit[/white]              End the session
@@ -209,15 +209,20 @@ def _handle_export(user_input: str, session: dict) -> str:
     words = user_input.split()
     path = None
     for w in words:
-        if w.endswith((".json", ".md", ".markdown")):
+        if w.endswith((".json", ".md", ".markdown", ".tex")):
             path = w
             break
 
     if not path:
         parts = [w for w in words if w not in ("export", "plan")]
-        path = parts[0] if parts else "upgrade_plan.json"
+        path = parts[0] if parts else "upgrade_plan.tex"
 
-    fmt = "markdown" if path.endswith((".md", ".markdown")) else "json"
+    if path.endswith(".tex"):
+        fmt = "latex"
+    elif path.endswith((".md", ".markdown")):
+        fmt = "markdown"
+    else:
+        fmt = "json"
     upgrade_planner.export_plan(plan, path, fmt)
     return ""
 
