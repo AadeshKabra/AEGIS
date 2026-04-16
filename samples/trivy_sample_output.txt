@@ -1,0 +1,21 @@
+2026-04-16T00:00:00Z  INFO  Filesystem scan started (demo output)
+
+Users/apple/Documents/Maryland/Projects/AEGIS/requirements.txt (pip)
+==============================================
+Total: 2 (HIGH: 1, MEDIUM: 1)
+
++--------------+----------------+----------+----------+---------------+-------------------------------------+
+|   Library    | Vulnerability  | Severity |  Status  | Installed Ver |           Fixed Version             |
++--------------+----------------+----------+----------+---------------+-------------------------------------+
+| requests     | CVE-2025-0001   | HIGH     | affected | 2.33.1        | 2.33.2                              |
+| pyyaml       | CVE-2024-9999   | MEDIUM   | affected | 6.0.3         | 6.0.4                               |
++--------------+----------------+----------+----------+---------------+-------------------------------------+
+
+Secrets (demo):
+--------------
+No secrets found.
+
+Config (demo):
+-------------
+No misconfigurations found.
+

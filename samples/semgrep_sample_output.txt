@@ -1,0 +1,14 @@
+┌────────────────┐
+│ Semgrep (demo) │
+└────────────────┘
+
+Found 2 issues (demo output)
+
+frontend/src/App.tsx
+  16:1  warning  react.security.audit  Avoid hard-coded API base URLs; prefer same-origin.  (fix: use window.location.origin)
+
+aegis/web/app.py
+  60:1  info  python.best_practices.logging  Consider structured logging for API errors in demo mode.
+
+Ran 120 rules in 6.2s
+

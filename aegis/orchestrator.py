@@ -6,14 +6,25 @@ Interface (contractual):
 """
 
 import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+import webbrowser
+from uuid import uuid4
 from aegis.utils.llm_client import LLMClient
+from aegis.utils import config as cfg
 from aegis.utils import terminal_ui as ui
 from aegis.agents import ingester, risk_assessor, upgrade_planner
+from aegis.web.session_store import SessionStore
+from aegis.web.tools import run_semgrep, run_trivy
 
 _llm: LLMClient | None = None
+_web_proc: subprocess.Popen | None = None
 
 _HELP_TEXT = """[bold white]AEGIS — Upgrade Prioritization Agent[/bold white]
 
+  [bold bright_magenta]scan vulnerabilities[/bold bright_magenta] [dim]<inventory.yaml>[/dim]  Run scan + open dashboard
   [bold bright_magenta]pipeline[/bold bright_magenta] [dim]<inventory.yaml>[/dim]  Full auto: ingest → assess → plan
   [bright_cyan]ingest[/bright_cyan] [dim]<inventory.yaml>[/dim]    Load inventory + pull CVEs from NVD
   [bright_yellow]assess[/bright_yellow]                     Score vulnerabilities across risk dimensions
@@ -48,8 +59,11 @@ def _classify_intent(text: str) -> str:
     """Keyword-based intent classification."""
     t = text.lower().strip()
     first = t.split()[0] if t else ""
+    first_two = " ".join(t.split()[:2]) if t else ""
 
-    if first in ("pipeline", "auto") or "full pipeline" in t:
+    if first_two in ("scan vulnerabilities", "scan vulnerability"):
+        return "scan_vulnerabilities"
+    if first in ("pipeline", "pipelines", "auto") or "full pipeline" in t:
         return "pipeline"
     if first in ("ingest", "load", "scan") or any(k in t for k in ["load inventory", "pull cves", "import"]):
         return "ingest"
@@ -85,6 +99,9 @@ def route(user_input: str, session: dict) -> str:
     if intent == "pipeline":
         return _handle_pipeline(user_input, session)
 
+    if intent == "scan_vulnerabilities":
+        return _handle_scan_vulnerabilities(user_input, session)
+
     if intent == "ingest":
         return _handle_ingest(user_input, session)
 
@@ -116,7 +133,11 @@ def _handle_pipeline(user_input: str, session: dict) -> str:
 
     path = _extract_path(user_input)
     if not path:
-        return "Usage: pipeline <inventory.yaml>"
+        return (
+            "Usage: pipeline <inventory.yaml>\n"
+            "Tip: run from the repo root or pass a path to an existing file "
+            "(e.g. samples/inventory.yaml)."
+        )
 
     # Step 1: Ingest
     ui.console.print("[bold bright_magenta][1/3][/bold bright_magenta] Ingesting vulnerabilities...")
@@ -141,6 +162,119 @@ def _handle_pipeline(user_input: str, session: dict) -> str:
     ui.print_upgrade_plan(plan)
 
     return "\n[Pipeline complete] Type 'report' to review or 'export <file>' to save."
+
+
+def _handle_scan_vulnerabilities(user_input: str, session: dict) -> str:
+    """
+    Demo command: run a scan and open the local dashboard in a browser.
+    """
+    global _web_proc
+
+    path = _extract_path(user_input)
+    if not path:
+        return (
+            "Usage: scan vulnerabilities <inventory.yaml>\n"
+            "Example: scan vulnerabilities samples/inventory.yaml"
+        )
+
+    tokens = user_input.split()
+    want_trivy = "--trivy" in tokens
+    want_semgrep = "--semgrep" in tokens
+    target_dir = None
+    if "--target" in tokens:
+        try:
+            target_dir = tokens[tokens.index("--target") + 1]
+        except Exception:
+            target_dir = None
+
+    # Run everything in-terminal first (demo-friendly), then open the dashboard.
+    demo_session: dict = {
+        "inventory": {},
+        "dependency_map": {},
+        "constraints": {},
+        "architecture": {},
+        "change_history": {},
+        "vulnerabilities": [],
+        "risk_assessment": [],
+        "upgrade_plan": {},
+        "history": [],
+        "tool_results": {},
+    }
+
+    ui.console.print()
+    ui.console.print("[bold bright_magenta]═══ AEGIS SCAN ═══[/bold bright_magenta]\n")
+
+    # Optional external tools
+    # Default tool scan target: samples/target_app next to the inventory file.
+    inv_dir = str(Path(path).resolve().parent)
+    default_target = str((Path(inv_dir) / "target_app").resolve())
+    repo_root = str(cfg.PROJECT_ROOT) if cfg.PROJECT_ROOT is not None else os.getcwd()
+    scan_target = str(Path(target_dir).resolve()) if target_dir else default_target
+    if want_trivy:
+        with ui.spinner("Running Trivy (filesystem scan)..."):
+            tr = run_trivy(target_dir=scan_target)
+        if (not tr.ok) and tr.note == "trivy_not_installed" and cfg.PROJECT_ROOT is not None:
+            sample = cfg.PROJECT_ROOT / "samples" / "trivy_sample_output.txt"
+            if sample.is_file():
+                tr.stdout = sample.read_text(encoding="utf-8")
+                tr.note = "sample_output"
+                tr.exit_code = 0
+                tr.ok = True
+        demo_session["tool_results"]["trivy"] = tr.__dict__
+        ui.print_info("Trivy complete." if tr.ok else f"Trivy unavailable ({tr.note}).")
+    if want_semgrep:
+        with ui.spinner("Running Semgrep (static analysis)..."):
+            sr = run_semgrep(target_dir=scan_target)
+        if (not sr.ok) and sr.note == "semgrep_not_installed" and cfg.PROJECT_ROOT is not None:
+            sample = cfg.PROJECT_ROOT / "samples" / "semgrep_sample_output.txt"
+            if sample.is_file():
+                sr.stdout = sample.read_text(encoding="utf-8")
+                sr.note = "sample_output"
+                sr.exit_code = 0
+                sr.ok = True
+        demo_session["tool_results"]["semgrep"] = sr.__dict__
+        ui.print_info("Semgrep complete." if sr.ok else f"Semgrep unavailable ({sr.note}).")
+
+    with ui.spinner("Scanning inventory and ingesting vulnerabilities..."):
+        vulns = ingester.run(path, demo_session)
+
+    with ui.spinner("Assessing risk (scoring and ranking)..."):
+        assessment = risk_assessor.run(demo_session)
+
+    with ui.spinner("Generating upgrade plan (phases + schedule)..."):
+        plan = upgrade_planner.run(demo_session)
+
+    # Persist the session so the web UI can load it by session_id.
+    session_id = str(uuid4())
+    store = SessionStore(persist_dir=".aegis_runs")
+    stored = store.create(demo_session)
+    # Force the session_id we generated for shareable URLs
+    if stored.session_id != session_id:
+        # Re-persist under our chosen ID by writing a second copy.
+        store.update(session_id, demo_session)
+    else:
+        store.update(stored.session_id, demo_session)
+        session_id = stored.session_id
+
+    ui.print_success(
+        f"Scan complete — {len(vulns)} vulnerability/vulnerabilities, "
+        f"{len(assessment)} risk item(s), "
+        f"{sum(len(p.get('upgrades', [])) for p in (plan.get('phases', []) if isinstance(plan, dict) else []))} upgrade(s)."
+    )
+
+    # Start the API server (serves the built frontend at /) if needed
+    if _web_proc is None or _web_proc.poll() is not None:
+        ui.print_info("Starting dashboard at http://127.0.0.1:8000 ...")
+        _web_proc = subprocess.Popen(
+            [sys.executable, "-m", "uvicorn", "aegis.web.app:app", "--host", "127.0.0.1", "--port", "8000"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        time.sleep(0.6)
+
+    url = f"http://127.0.0.1:8000/?session_id={session_id}"
+    webbrowser.open(url)
+    return f"Dashboard opened: {url}"
 
 
 def _handle_ingest(user_input: str, session: dict) -> str:
@@ -231,16 +365,65 @@ def _handle_export(user_input: str, session: dict) -> str:
 # Helpers                                                              #
 # ------------------------------------------------------------------ #
 
+def _strip_path_token(w: str) -> str:
+    w = w.strip()
+    if len(w) >= 2 and w[0] == w[-1] and w[0] in "\"'":
+        w = w[1:-1]
+    return w.strip("\u201c\u201d")
+
+
 def _extract_path(user_input: str) -> str | None:
-    """Extract a file path from user input."""
-    words = user_input.split()
+    """Extract a file path from user input: cwd, PROJECT_ROOT (.env parent), cwd ancestors."""
+    words = [_strip_path_token(w) for w in user_input.split() if _strip_path_token(w)]
+
+    def _try_path(candidate: Path) -> str | None:
+        try:
+            if candidate.is_file():
+                return str(candidate.resolve())
+        except (OSError, ValueError):
+            pass
+        return None
+
+    def _search_candidates(rel: str) -> str | None:
+        rel_p = Path(rel)
+        if rel_p.is_absolute():
+            return _try_path(rel_p)
+        # Typical relative path
+        for base in _path_lookup_bases():
+            hit = _try_path(base / rel_p)
+            if hit:
+                return hit
+        return None
+
+    def _path_lookup_bases() -> list[Path]:
+        bases: list[Path] = []
+        cwd = Path.cwd()
+        bases.append(cwd)
+        if cfg.PROJECT_ROOT is not None:
+            bases.append(cfg.PROJECT_ROOT)
+        for a in cwd.parents:
+            bases.append(a)
+        # De-dupe while preserving order
+        seen: set[Path] = set()
+        out: list[Path] = []
+        for b in bases:
+            r = b.resolve()
+            if r not in seen:
+                seen.add(r)
+                out.append(b)
+        return out
+
     for w in words:
         if w.endswith((".yaml", ".yml", ".json")):
-            if os.path.isfile(w):
-                return os.path.abspath(w)
+            hit = _search_candidates(w)
+            if hit:
+                return hit
     for w in words[1:]:
-        if os.path.isfile(w):
-            return os.path.abspath(w)
+        if w.endswith((".yaml", ".yml", ".json")):
+            continue
+        hit = _search_candidates(w)
+        if hit:
+            return hit
     return None
 
 

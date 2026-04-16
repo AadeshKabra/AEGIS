@@ -1,8 +1,8 @@
 """
-LLM abstraction layer — unified interface for Featherless (default), Ollama, and Claude.
+LLM abstraction layer — Featherless, OpenAI-compatible APIs, Ollama, and Claude.
 
 All agents call LLMClient().chat(...). The backend is controlled by LLM_BACKEND
-and model IDs in .env (see aegis.utils.config FEATHERLESS_MODELS / FEATHERLESS_MODEL).
+and model IDs in .env (see aegis.utils.config).
 
 Interface (contractual — do not change signatures):
     llm = LLMClient()
@@ -32,7 +32,7 @@ class LLMClient:
         Args:
             messages: List of {"role": "user"|"assistant", "content": str}
             system:   Optional system prompt string.
-            ollama_json: If True and backend is Ollama, request JSON-valued output (format=json).
+            ollama_json: If True: Ollama uses format=json; OpenAI-compatible uses response_format json_object.
 
         Returns:
             The model's response as a plain string.
@@ -47,6 +47,8 @@ class LLMClient:
                 return self._chat_claude(messages, system)
             elif self.backend == "featherless":
                 return self._chat_featherless(messages, system)
+            elif self.backend == "openai":
+                return self._chat_openai(messages, system, json_mode=ollama_json)
         except Exception as exc:
             msg = f"[LLMClient/{self.backend}] API call failed: {exc}"
             logger.error(msg)
@@ -74,6 +76,18 @@ class LLMClient:
             return OpenAI(
                 base_url="https://api.featherless.ai/v1",
                 api_key=cfg.FEATHERLESS_API_KEY,
+            )
+        elif self.backend == "openai":
+            try:
+                from openai import OpenAI
+            except ImportError:
+                raise ImportError(
+                    "OpenAI-compatible backend requires the 'openai' package.\n"
+                    "Run: pip install openai"
+                )
+            return OpenAI(
+                base_url=cfg.OPENAI_BASE_URL,
+                api_key=cfg.OPENAI_API_KEY,
             )
 
     def _chat_ollama(self, messages: list[dict], system: str, *, json_mode: bool = False) -> str:
@@ -139,3 +153,39 @@ class LLMClient:
             max_tokens=MAX_OUTPUT,
         )
         return response.choices[0].message.content
+
+    def _chat_openai(self, messages: list[dict], system: str, *, json_mode: bool = False) -> str:
+        """OpenAI-compatible Chat Completions (OpenAI, OpenRouter, Together, Groq, etc.)."""
+        full_messages = []
+        if system:
+            full_messages.append({"role": "system", "content": system})
+        full_messages.extend(messages)
+
+        # Conservative budget for large-context models; trim huge user blobs like Featherless.
+        MODEL_CTX = 128000
+        MAX_OUTPUT = 4096
+        INPUT_BUDGET_TOKENS = MODEL_CTX - MAX_OUTPUT
+        INPUT_BUDGET_CHARS = INPUT_BUDGET_TOKENS * 3
+
+        total_chars = sum(len(m.get("content", "")) for m in full_messages)
+        while total_chars > INPUT_BUDGET_CHARS:
+            trimmed = False
+            for m in reversed(full_messages):
+                if m["role"] == "user" and len(m["content"]) > 300:
+                    m["content"] = m["content"][: len(m["content"]) // 2] + "\n[truncated]"
+                    trimmed = True
+                    break
+            if not trimmed:
+                break
+            total_chars = sum(len(m.get("content", "")) for m in full_messages)
+
+        kwargs: dict = {
+            "model": cfg.OPENAI_MODEL,
+            "messages": full_messages,
+            "max_tokens": MAX_OUTPUT,
+        }
+        if json_mode:
+            kwargs["response_format"] = {"type": "json_object"}
+
+        response = self._client.chat.completions.create(**kwargs)
+        return response.choices[0].message.content or ""

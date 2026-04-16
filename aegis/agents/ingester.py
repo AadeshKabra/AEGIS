@@ -80,6 +80,47 @@ def run(inventory_path: str, session: dict) -> list[dict]:
     if hist_path:
         session["change_history"] = internal_docs.load_change_history(hist_path)
 
+    # Demo / offline support: allow a sibling vulnerabilities file to seed results
+    # without calling NVD. This makes demos reliable when NVD is unavailable.
+    seed_json = _find_sibling_file(inventory_path, "vulnerabilities.json")
+    seed_yaml = _find_sibling_file(inventory_path, "vulnerabilities.yaml")
+    seed_path = seed_json or seed_yaml
+    if seed_path:
+        try:
+            if seed_path.endswith(".json"):
+                raw = json.loads(Path(seed_path).read_text(encoding="utf-8"))
+            else:
+                raw = _load_yaml(seed_path)
+            seed = raw.get("vulnerabilities", raw) if isinstance(raw, dict) else raw
+            if isinstance(seed, list):
+                ui.print_info(f"Loaded seeded vulnerabilities from {seed_path}")
+                all_vulns = [v for v in seed if isinstance(v, dict) and v.get("cve_id") and v.get("affected_system")]
+                for v in all_vulns:
+                    kev_catalog.enrich_vuln(v)
+                epss_catalog.bulk_enrich(all_vulns)
+
+                arch = session.get("architecture", {})
+                history = session.get("change_history", {})
+                for vuln in all_vulns:
+                    sys_name = vuln.get("affected_system", "")
+                    arch_ctx = internal_docs.get_arch_context(sys_name, arch)
+                    vuln.setdefault("network_zone", arch_ctx.get("network_zone", "unknown"))
+                    vuln.setdefault("data_classification", arch_ctx.get("data_classification", "internal"))
+                    vuln.setdefault("rto_hours", arch_ctx.get("rto_hours", 24))
+                    hist_ctx = internal_docs.get_history_context(sys_name, history)
+                    vuln.setdefault("last_patched", hist_ctx.get("last_patched", ""))
+                    vuln.setdefault("incident_count", hist_ctx.get("incident_count", 0))
+                    vuln.setdefault("security_incident_count", hist_ctx.get("security_incident_count", 0))
+                    vuln.setdefault("rollback_count", hist_ctx.get("rollback_count", 0))
+                    vuln.setdefault("avg_downtime_minutes", hist_ctx.get("avg_downtime_minutes", 0))
+
+                all_vulns = _dedupe_vulns(all_vulns)
+                session["vulnerabilities"] = all_vulns
+                ui.print_info(f"Ingestion complete — {len(all_vulns)} matched vulnerability/vulnerabilities.")
+                return all_vulns
+        except Exception as exc:
+            ui.print_info(f"Seeded vulnerabilities load failed ({seed_path}): {exc}")
+
     systems = inventory.get("systems", [])
     ui.print_info(f"Inventory loaded — {len(systems)} system(s) to scan.")
 

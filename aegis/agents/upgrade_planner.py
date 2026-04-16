@@ -372,7 +372,18 @@ def _get_windows(constraints: dict) -> list[dict]:
     """Extract maintenance windows from the constraints dict."""
     c = constraints.get("constraints", constraints)
     if isinstance(c, dict):
-        return c.get("maintenance_windows", [])
+        windows = c.get("maintenance_windows", []) or []
+        blackout = c.get("blackout_dates", []) or []
+        if isinstance(blackout, list) and blackout:
+            # Attach blackout metadata so date resolution can skip blocked dates.
+            out = []
+            for w in windows:
+                if isinstance(w, dict):
+                    w2 = dict(w)
+                    w2.setdefault("blackout_dates", blackout)
+                    out.append(w2)
+            return out
+        return windows
     return []
 
 
@@ -393,6 +404,8 @@ def _resolve_window_date(
 ) -> date:
     """Compute the Nth future occurrence of a maintenance window."""
     day_spec = window.get("day", "")
+    blackout = window.get("blackout_dates", []) or []
+    blackout_set = set(b for b in blackout if isinstance(b, str))
 
     if day_spec in _WEEKDAY_NAMES:
         target_wd = _WEEKDAY_NAMES.index(day_spec)
@@ -400,15 +413,24 @@ def _resolve_window_date(
         if days_ahead == 0:
             days_ahead = 7
         first = today + timedelta(days=days_ahead)
-        return first + timedelta(weeks=occurrence - 1)
+        candidate = first + timedelta(weeks=occurrence - 1)
+        while candidate.isoformat() in blackout_set:
+            candidate = candidate + timedelta(weeks=1)
+        return candidate
 
     if day_spec.startswith("first-"):
         wd_name = day_spec.split("-", 1)[1].capitalize()
         if wd_name in _WEEKDAY_NAMES:
             target_wd = _WEEKDAY_NAMES.index(wd_name)
-            return _nth_first_weekday_of_month(today, target_wd, occurrence)
+            candidate = _nth_first_weekday_of_month(today, target_wd, occurrence)
+            while candidate.isoformat() in blackout_set:
+                candidate = candidate + timedelta(weeks=1)
+            return candidate
 
-    return today + timedelta(days=7 * occurrence)
+    candidate = today + timedelta(days=7 * occurrence)
+    while candidate.isoformat() in blackout_set:
+        candidate = candidate + timedelta(weeks=1)
+    return candidate
 
 
 def _nth_first_weekday_of_month(

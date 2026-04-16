@@ -1,0 +1,109 @@
+{
+  "vulnerabilities": [
+    {
+      "cve_id": "CVE-2021-44228",
+      "cvss_score": 10.0,
+      "severity": "critical",
+      "description": "Log4Shell remote code execution in Apache Log4j.",
+      "affected_system": "regulatory-reporting",
+      "affected_software": "log4j 2.14.1"
+    },
+    {
+      "cve_id": "CVE-2021-44228",
+      "cvss_score": 10.0,
+      "severity": "critical",
+      "description": "Log4Shell remote code execution in Apache Log4j.",
+      "affected_system": "analytics-dashboard",
+      "affected_software": "log4j 2.14.1"
+    },
+    {
+      "cve_id": "CVE-2021-41773",
+      "cvss_score": 7.5,
+      "severity": "high",
+      "description": "Path traversal and file disclosure in Apache HTTP Server 2.4.49.",
+      "affected_system": "payment-gateway",
+      "affected_software": "apache-httpd 2.4.49"
+    },
+    {
+      "cve_id": "CVE-2021-42013",
+      "cvss_score": 9.8,
+      "severity": "critical",
+      "description": "Remote code execution in Apache HTTP Server (follow-on to CVE-2021-41773).",
+      "affected_system": "payment-gateway",
+      "affected_software": "apache-httpd 2.4.49"
+    },
+    {
+      "cve_id": "CVE-2022-22965",
+      "cvss_score": 9.8,
+      "severity": "critical",
+      "description": "Spring4Shell: RCE in Spring Framework / Spring Boot under certain conditions.",
+      "affected_system": "customer-portal",
+      "affected_software": "spring-boot 2.5.4"
+    },
+    {
+      "cve_id": "CVE-2021-3450",
+      "cvss_score": 7.4,
+      "severity": "high",
+      "description": "OpenSSL certificate validation issues may allow impersonation in some contexts.",
+      "affected_system": "payment-gateway",
+      "affected_software": "openssl 1.1.1k"
+    },
+    {
+      "cve_id": "CVE-2021-3449",
+      "cvss_score": 5.9,
+      "severity": "medium",
+      "description": "OpenSSL DoS / crash conditions affecting availability.",
+      "affected_system": "user-database",
+      "affected_software": "openssl 1.1.1k"
+    },
+    {
+      "cve_id": "CVE-2021-23017",
+      "cvss_score": 7.7,
+      "severity": "high",
+      "description": "Nginx resolver vulnerability could allow denial of service under specific configurations.",
+      "affected_system": "analytics-dashboard",
+      "affected_software": "nginx 1.21.3"
+    },
+    {
+      "cve_id": "CVE-2020-8558",
+      "cvss_score": 3.7,
+      "severity": "low",
+      "description": "Kubernetes networking issue could allow traffic interception in some configurations (demo).",
+      "affected_system": "internal-wiki",
+      "affected_software": "confluence 7.13.0"
+    },
+    {
+      "cve_id": "CVE-2019-1234",
+      "cvss_score": 4.3,
+      "severity": "medium",
+      "description": "Moderate severity library vulnerability (demo) affecting internal tooling.",
+      "affected_system": "internal-wiki",
+      "affected_software": "openjdk 11.0.12"
+    },
+    {
+      "cve_id": "CVE-2018-9999",
+      "cvss_score": 2.1,
+      "severity": "low",
+      "description": "Low severity information disclosure (demo).",
+      "affected_system": "user-database",
+      "affected_software": "postgresql 13.4"
+    },
+    {
+      "cve_id": "CVE-2023-11111",
+      "cvss_score": 6.4,
+      "severity": "medium",
+      "description": "Medium severity auth bypass (demo) on customer portal dependency.",
+      "affected_system": "customer-portal",
+      "affected_software": "apache-tomcat 9.0.50"
+    },
+    {
+      "cve_id": "CVE-2022-22222",
+      "cvss_score": 8.2,
+      "severity": "high",
+      "description": "High severity deserialization issue (demo) affecting public-facing portal.",
+      "affected_system": "customer-portal",
+      "affected_software": "jackson-databind 2.12.3"
+    }
+  ]
+}
+

@@ -20,6 +20,8 @@ setup(
         "requests>=2.31.0",
         "openai>=1.0.0",
         "pyyaml>=6.0",
+        "fastapi>=0.111.0",
+        "uvicorn>=0.30.0",
     ],
     entry_points={
         "console_scripts": [
