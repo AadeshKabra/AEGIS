@@ -216,7 +216,7 @@ def create_app(*, allow_dev_cors: bool = True) -> FastAPI:
         return d
 
     @app.get("/api/reports/{session_id}/upgrade-plan.pdf")
-    def report_upgrade_plan_pdf(session_id: str):
+    def report_upgrade_plan_pdf(session_id: str, download: bool = False):
         stored = store.get(session_id)
         if stored is None:
             raise HTTPException(status_code=404, detail="Unknown session_id")
@@ -230,15 +230,16 @@ def create_app(*, allow_dev_cors: bool = True) -> FastAPI:
                 compile_tex_to_pdf(tex_path=tex_path, out_dir=out_dir)
             except PdfBuildError as exc:
                 raise HTTPException(status_code=500, detail=str(exc)) from exc
+        disp = "attachment" if download else "inline"
         return FileResponse(
             path=str(pdf_path),
             media_type="application/pdf",
             filename="upgrade-plan.pdf",
-            headers={"Content-Disposition": 'inline; filename="upgrade-plan.pdf"'},
+            content_disposition_type=disp,
         )
 
     @app.get("/api/reports/{session_id}/vulnerabilities.pdf")
-    def report_vulnerabilities_pdf(session_id: str):
+    def report_vulnerabilities_pdf(session_id: str, download: bool = False):
         stored = store.get(session_id)
         if stored is None:
             raise HTTPException(status_code=404, detail="Unknown session_id")
@@ -252,11 +253,12 @@ def create_app(*, allow_dev_cors: bool = True) -> FastAPI:
                 compile_tex_to_pdf(tex_path=tex_path, out_dir=out_dir)
             except PdfBuildError as exc:
                 raise HTTPException(status_code=500, detail=str(exc)) from exc
+        disp = "attachment" if download else "inline"
         return FileResponse(
             path=str(pdf_path),
             media_type="application/pdf",
             filename="vulnerabilities.pdf",
-            headers={"Content-Disposition": 'inline; filename="vulnerabilities.pdf"'},
+            content_disposition_type=disp,
         )
 
     return app

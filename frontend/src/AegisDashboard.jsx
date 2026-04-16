@@ -5,7 +5,6 @@ import {
   ChevronRight,
   Calendar,
   LayoutDashboard,
-  Server,
   FileText,
   AlertTriangle,
   Clock,
@@ -40,7 +39,6 @@ const ShieldLogo = ({ size = 22 }) => (
 const NAV_ITEMS = [
   { id: "dashboard", label: "Dashboard", icon: LayoutDashboard },
   { id: "calendar", label: "Calendar", icon: Calendar },
-  { id: "systems", label: "Systems", icon: Server },
   { id: "reports", label: "Reports", icon: FileText },
   { id: "tools", label: "Tools", icon: Shield },
 ];
@@ -81,9 +79,43 @@ const DashboardPage = ({ data }) => {
   const systems = data.systems || [];
   const plan = data.upgrade_plan || {};
   const totalUpgrades = (plan.phases || []).reduce((acc, p) => acc + (p.upgrades || []).length, 0);
+  const hour = new Date().getHours();
+  const greeting = hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening";
+
+  const systemVulns = {};
+  ra.forEach((v) => { systemVulns[v.affected_system] = (systemVulns[v.affected_system] || 0) + 1; });
+  const barData = Object.entries(systemVulns)
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 8)
+    .map(([name, count]) => ({ name, count }));
 
   return (
     <div style={{ padding: 24 }}>
+      <div style={{
+        background: "linear-gradient(135deg, #0F172A 0%, #1E293B 100%)",
+        borderRadius: 16,
+        padding: "22px 26px",
+        marginBottom: 16,
+        position: "relative",
+        overflow: "hidden",
+      }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start" }}>
+          <div>
+            <div style={{ fontSize: 11, color: "#60A5FA", fontWeight: 800, letterSpacing: 1, textTransform: "uppercase" }}>{greeting}</div>
+            <div style={{ fontSize: 22, fontWeight: 800, color: "#fff", marginTop: 6 }}>Welcome back, Sai</div>
+            <div style={{ fontSize: 13, color: "#94A3B8", marginTop: 4 }}>
+              {(tiers.CRITICAL || 0)} critical vulnerabilities need attention · next window {(plan.phases || [])[0]?.scheduled_date || "TBD"}
+            </div>
+          </div>
+          <button
+            onClick={() => setTimeout(() => {}, 0)}
+            style={{ display: "flex", alignItems: "center", gap: 8, background: "rgba(255,255,255,0.08)", border: "1px solid rgba(255,255,255,0.15)", color: "#fff", padding: "10px 12px", borderRadius: 10, fontSize: 12, cursor: "pointer", fontWeight: 800 }}
+          >
+            Run new scan <ArrowUpRight size={14} color="#fff" />
+          </button>
+        </div>
+      </div>
+
       <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 14, marginBottom: 16 }}>
         <MetricCard label="Systems" value={systems.length} sub="In inventory" />
         <MetricCard label="Vulnerabilities" value={data.vulnerabilities?.length || 0} sub="Matched / seeded" />
@@ -91,47 +123,100 @@ const DashboardPage = ({ data }) => {
         <MetricCard label="Upgrades" value={totalUpgrades} sub={`Across ${(plan.phases || []).length} phase(s)`} />
       </div>
 
-      <div style={{ display: "grid", gridTemplateColumns: "1.1fr 1fr", gap: 14 }}>
-        <div style={{ background: "#fff", border: "1px solid #E5E5E5", borderRadius: 12, padding: 16 }}>
-          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 10 }}>
-            <div style={{ fontWeight: 600, display: "flex", alignItems: "center", gap: 8 }}><Activity size={16} /> Risk tiers</div>
-            <div style={{ fontSize: 12, color: "#888" }}>{(plan.generated_date || plan.generated_at || "").toString()}</div>
+      {/* Stacked columns (prevents empty space when Top risks is tall) */}
+      <div style={{ display: "grid", gridTemplateColumns: "1.1fr 1fr", gap: 14, alignItems: "start" }}>
+        <div style={{ display: "flex", flexDirection: "column", gap: 14, minWidth: 0 }}>
+          <div style={{ background: "#fff", border: "1px solid #E5E5E5", borderRadius: 12, padding: 16 }}>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 10 }}>
+              <div style={{ fontWeight: 600, display: "flex", alignItems: "center", gap: 8 }}><Activity size={16} /> Risk tiers</div>
+              <div style={{ fontSize: 12, color: "#888" }}>{(plan.generated_date || plan.generated_at || "").toString()}</div>
+            </div>
+            <div style={{ display: "grid", gridTemplateColumns: "220px 1fr", gap: 14, alignItems: "center" }}>
+              <div style={{ height: 200 }}>
+                <ResponsiveContainer width="100%" height="100%">
+                  <PieChart>
+                    <Pie data={pieData} dataKey="value" nameKey="name" innerRadius={55} outerRadius={95} paddingAngle={2}>
+                      {pieData.map((entry, idx) => (
+                        <Cell key={idx} fill={(TIER_COLORS[entry.name] || TIER_COLORS.MEDIUM).dot} />
+                      ))}
+                    </Pie>
+                    <Tooltip />
+                  </PieChart>
+                </ResponsiveContainer>
+              </div>
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+                {["CRITICAL", "HIGH", "MEDIUM", "LOW"].map((k) => {
+                  const c = TIER_COLORS[k] || TIER_COLORS.MEDIUM;
+                  return (
+                    <div key={k} style={{ border: "1px solid #EEE", borderRadius: 12, padding: 10 }}>
+                      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
+                        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                          <span style={{ width: 10, height: 10, borderRadius: 999, background: c.dot }} />
+                          <span style={{ fontSize: 11, fontWeight: 900 }}>{k}</span>
+                        </div>
+                        <span style={{ fontSize: 14, fontWeight: 900 }}>{tiers[k] || 0}</span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
           </div>
-          <div style={{ height: 250 }}>
-            <ResponsiveContainer width="100%" height="100%">
-              <PieChart>
-                <Pie data={pieData} dataKey="value" nameKey="name" innerRadius={55} outerRadius={90} paddingAngle={2}>
-                  {pieData.map((entry, idx) => (
-                    <Cell key={idx} fill={(TIER_COLORS[entry.name] || TIER_COLORS.MEDIUM).dot} />
-                  ))}
-                </Pie>
-                <Tooltip />
-              </PieChart>
-            </ResponsiveContainer>
+
+          <div style={{ background: "#fff", border: "1px solid #E5E5E5", borderRadius: 12, padding: 16 }}>
+            <div style={{ fontWeight: 800, marginBottom: 10 }}>Vulnerabilities by system</div>
+            <div style={{ height: 240 }}>
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={barData} layout="vertical" margin={{ left: 10, right: 18, top: 0, bottom: 0 }}>
+                  <XAxis type="number" hide />
+                  <YAxis type="category" dataKey="name" tick={{ fontSize: 11, fill: "#666" }} width={140} axisLine={false} tickLine={false} />
+                  <Tooltip contentStyle={{ fontSize: 12, borderRadius: 8, border: "1px solid #E5E5E5" }} />
+                  <Bar dataKey="count" fill="#3B82F6" radius={[0, 4, 4, 0]} barSize={14} />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
           </div>
         </div>
 
-        <div style={{ background: "#fff", border: "1px solid #E5E5E5", borderRadius: 12, padding: 16 }}>
-          <div style={{ fontWeight: 600, display: "flex", alignItems: "center", gap: 8, marginBottom: 10 }}><AlertTriangle size={16} /> Top risks</div>
-          <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-            {top.map((v, i) => (
-              <div key={i} style={{ display: "flex", gap: 12, padding: 10, borderRadius: 10, border: "1px solid #EEE" }}>
-                <div style={{ minWidth: 72 }}>
-                  <Badge tier={v.risk_tier} />
-                  {v.kev_listed && <KevBadge />}
+        <div style={{ display: "flex", flexDirection: "column", gap: 14, minWidth: 0 }}>
+          <div style={{ background: "#fff", border: "1px solid #E5E5E5", borderRadius: 12, padding: 16 }}>
+            <div style={{ fontWeight: 600, display: "flex", alignItems: "center", gap: 8, marginBottom: 10 }}><AlertTriangle size={16} /> Top risks</div>
+            <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+              {top.map((v, i) => (
+                <div key={i} style={{ display: "flex", gap: 12, padding: 10, borderRadius: 10, border: "1px solid #EEE" }}>
+                  <div style={{ minWidth: 72 }}>
+                    <Badge tier={v.risk_tier} />
+                    {v.kev_listed && <KevBadge />}
+                  </div>
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div style={{ fontWeight: 600, fontSize: 13, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                      {v.cve_id} <span style={{ color: "#777", fontWeight: 500 }}>on {v.affected_system}</span>
+                    </div>
+                    <div style={{ color: "#666", fontSize: 12, marginTop: 2, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{v.affected_software}</div>
+                    <div style={{ color: "#999", fontSize: 11, marginTop: 4 }}>{(v.justification || "").toString().slice(0, 140)}</div>
+                  </div>
+                  <div style={{ textAlign: "right", minWidth: 70 }}>
+                    <div style={{ fontWeight: 700 }}>{(v.composite_score || 0).toFixed(1)}</div>
+                    <div style={{ fontSize: 11, color: "#999" }}>score</div>
+                  </div>
                 </div>
-                <div style={{ flex: 1 }}>
-                  <div style={{ fontWeight: 600, fontSize: 13 }}>{v.cve_id} <span style={{ color: "#777", fontWeight: 500 }}>on {v.affected_system}</span></div>
-                  <div style={{ color: "#666", fontSize: 12, marginTop: 2 }}>{v.affected_software}</div>
-                  <div style={{ color: "#999", fontSize: 11, marginTop: 4 }}>{(v.justification || "").toString().slice(0, 160)}</div>
+              ))}
+              {!top.length && <div style={{ color: "#777", fontSize: 13 }}>No risk assessment results yet.</div>}
+            </div>
+          </div>
+
+          <div style={{ background: "#fff", border: "1px solid #E5E5E5", borderRadius: 12, padding: 16 }}>
+            <div style={{ fontWeight: 800, marginBottom: 10 }}>Upcoming phases</div>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(2, 1fr)", gap: 10 }}>
+              {(plan.phases || []).slice(0, 4).map((p) => (
+                <div key={p.phase} style={{ border: "1px solid #EEE", borderRadius: 12, padding: 12 }}>
+                  <div style={{ fontWeight: 900, fontSize: 12 }}>Phase {p.phase}</div>
+                  <div style={{ fontSize: 11, color: "#6B7280", marginTop: 2 }}>{p.scheduled_date} {p.time_range ? `(${p.time_range})` : ""}</div>
+                  <div style={{ fontSize: 11, color: "#111", marginTop: 8 }}>{(p.upgrades || []).length} upgrades</div>
                 </div>
-                <div style={{ textAlign: "right", minWidth: 70 }}>
-                  <div style={{ fontWeight: 700 }}>{(v.composite_score || 0).toFixed(1)}</div>
-                  <div style={{ fontSize: 11, color: "#999" }}>score</div>
-                </div>
-              </div>
-            ))}
-            {!top.length && <div style={{ color: "#777", fontSize: 13 }}>No risk assessment results yet.</div>}
+              ))}
+              {!(plan.phases || []).length && <div style={{ color: "#777", fontSize: 13 }}>No upgrade plan yet.</div>}
+            </div>
           </div>
         </div>
       </div>
@@ -166,22 +251,68 @@ const CalendarPage = ({ data }) => {
 
   const now = new Date();
   const [cursor, setCursor] = useState(new Date(now.getFullYear(), now.getMonth(), 1));
+  const todayIso = now.toISOString().slice(0, 10);
 
-  // Demo: realistic security/dev team events
+  // Demo: realistic security/dev team events (dense + "feels real")
   const teamEvents = useMemo(() => {
     const y = cursor.getFullYear();
     const m = cursor.getMonth();
     const iso = (d) => new Date(y, m, d).toISOString().slice(0, 10);
-    return [
-      { date: iso(2), title: "Weekly vuln triage", team: "Security", time: "09:30–10:15", kind: "sec" },
-      { date: iso(4), title: "Patch window planning", team: "Security+IT", time: "14:00–14:45", kind: "sec" },
-      { date: iso(6), title: "On-call handoff", team: "Platform", time: "10:00–10:15", kind: "dev" },
-      { date: iso(10), title: "Change Advisory Board (CAB)", team: "IT Ops", time: "16:00–17:00", kind: "ops" },
-      { date: iso(13), title: "Incident tabletop exercise", team: "Security", time: "11:00–12:00", kind: "sec" },
-      { date: iso(18), title: "Sprint planning", team: "Dev", time: "13:00–14:30", kind: "dev" },
-      { date: iso(22), title: "Release train", team: "Dev+Ops", time: "15:00–16:00", kind: "ops" },
-      { date: iso(27), title: "Threat intel sync", team: "Security", time: "10:30–11:00", kind: "sec" },
-    ];
+
+    const daysInMonth = new Date(y, m + 1, 0).getDate();
+    const evs = [];
+
+    // Recurring security cadence (weekly / biweekly)
+    for (let d = 1; d <= daysInMonth; d += 7) {
+      evs.push({ date: iso(d), title: "Vuln triage + prioritization", team: "Security", time: "09:30–10:30", kind: "sec" });
+    }
+    for (let d = 2; d <= daysInMonth; d += 14) {
+      evs.push({ date: iso(d), title: "Threat intel sync (ISAC)", team: "Security", time: "11:00–11:30", kind: "sec" });
+    }
+    for (let d = 3; d <= daysInMonth; d += 14) {
+      evs.push({ date: iso(d), title: "CAB prep (risk + exceptions)", team: "Security+IT", time: "14:00–14:30", kind: "sec" });
+    }
+
+    // Platform/Dev cadence
+    for (let d = 1; d <= daysInMonth; d += 14) {
+      evs.push({ date: iso(d), title: "On-call handoff", team: "Platform", time: "10:00–10:15", kind: "dev" });
+    }
+    for (let d = 5; d <= daysInMonth; d += 14) {
+      evs.push({ date: iso(d), title: "Sprint planning", team: "Dev", time: "13:00–14:30", kind: "dev" });
+    }
+
+    // IT Ops + change management
+    for (let d = 6; d <= daysInMonth; d += 14) {
+      evs.push({ date: iso(d), title: "Change Advisory Board (CAB)", team: "IT Ops", time: "16:00–17:00", kind: "ops" });
+    }
+    for (let d = 12; d <= daysInMonth; d += 14) {
+      evs.push({ date: iso(d), title: "Release train", team: "Dev+Ops", time: "15:00–16:00", kind: "ops" });
+    }
+
+    // Patch Tuesday (2nd Tuesday-ish) and post-patch validation
+    const first = new Date(y, m, 1);
+    const firstDow = first.getDay(); // 0=Sun
+    const firstTue = ((2 - firstDow + 7) % 7) + 1;
+    const secondTue = firstTue + 7;
+    if (secondTue <= daysInMonth) {
+      evs.push({ date: iso(secondTue), title: "Patch Tuesday — review + rollout approvals", team: "Security+IT", time: "09:00–10:00", kind: "ops" });
+      if (secondTue + 1 <= daysInMonth) evs.push({ date: iso(secondTue + 1), title: "Post-patch validation + monitoring", team: "Security", time: "10:00–10:45", kind: "sec" });
+    }
+
+    // One-offs that make it feel like "real work"
+    const clamp = (d) => Math.max(1, Math.min(daysInMonth, d));
+    const anchor = clamp(8);
+    evs.push({ date: iso(anchor), title: "Incident tabletop exercise (ransomware)", team: "Security", time: "11:00–12:00", kind: "sec" });
+    evs.push({ date: iso(clamp(15)), title: "Vendor security review (SOC2 / pen test)", team: "Security", time: "14:00–15:00", kind: "sec" });
+    evs.push({ date: iso(clamp(19)), title: "AppSec office hours", team: "Security", time: "16:00–17:00", kind: "sec" });
+    evs.push({ date: iso(clamp(23)), title: "Quarterly access review (IAM)", team: "Security+IT", time: "10:30–11:30", kind: "ops" });
+    evs.push({ date: iso(clamp(26)), title: "Purple-team drill (EDR detections)", team: "Security", time: "13:30–14:30", kind: "sec" });
+
+    // Make sure we don't exceed the month bounds for any generated date
+    return evs.filter((e) => {
+      const day = Number(String(e.date).slice(-2));
+      return day >= 1 && day <= daysInMonth;
+    });
   }, [cursor]);
 
   const allEvents = useMemo(() => {
@@ -234,50 +365,84 @@ const CalendarPage = ({ data }) => {
         </div>
       </div>
 
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(7, 1fr)", gap: 8 }}>
-        {["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].map((d) => (
-          <div key={d} style={{ fontSize: 11, color: "#777", textTransform: "uppercase", letterSpacing: 0.5, padding: "6px 8px" }}>{d}</div>
-        ))}
-        {cells.map((date, idx) => {
-          if (!date) return <div key={idx} style={{ height: 96 }} />;
-          const iso = date.toISOString().slice(0, 10);
-          const todays = iso === now.toISOString().slice(0, 10);
-          const evs = (byDay.get(iso) || []).slice().sort((a, b) => {
-            const pri = (k) => (k === "aegis_phase" ? 0 : k === "aegis_upgrade" ? 1 : 2);
-            return pri(a.kind) - pri(b.kind);
-          });
-          return (
-            <div key={idx} style={{ border: "1px solid #EEE", borderRadius: 12, padding: 10, height: 96, background: todays ? "#F3F4F6" : "#fff", overflow: "hidden" }}>
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                <div style={{ fontWeight: 700, fontSize: 12 }}>{date.getDate()}</div>
-                {todays && <div style={{ fontSize: 10, color: "#555" }}>Today</div>}
+      <div style={{ background: "#fff", border: "1px solid #EEE", borderRadius: 14, padding: 12 }}>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 10, alignItems: "center" }}>
+            <div style={{ fontSize: 11, color: "#6B7280", fontWeight: 800, textTransform: "uppercase", letterSpacing: 0.5 }}>Legend</div>
+            {[
+              { dot: "#111", label: "AEGIS window" },
+              { dot: "#DC2626", label: "Critical patch" },
+              { dot: "#2563EB", label: "Security" },
+              { dot: "#7C3AED", label: "Dev" },
+              { dot: "#059669", label: "IT Ops" },
+            ].map((x) => (
+              <div key={x.label} style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 11, color: "#374151" }}>
+                <span style={{ width: 10, height: 10, borderRadius: 999, background: x.dot }} />
+                {x.label}
               </div>
-              <div style={{ marginTop: 8, display: "flex", flexDirection: "column", gap: 6 }}>
-                {evs.slice(0, 2).map((e, i) => {
-                  const c =
-                    e.kind === "aegis_phase"
-                      ? { dot: "#111" }
-                      : e.kind === "aegis_upgrade"
-                      ? (TIER_COLORS[e.tier] || TIER_COLORS.MEDIUM)
-                      : e.kind === "sec"
-                      ? { dot: "#2563EB" }
-                      : e.kind === "dev"
-                      ? { dot: "#7C3AED" }
-                      : { dot: "#059669" };
-                  return (
-                    <div key={i} style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 10, color: "#444" }}>
-                      <span style={{ width: 8, height: 8, borderRadius: 999, background: c.dot }} />
-                      <span style={{ whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-                        {e.kind === "aegis_upgrade" ? e.title : e.title}
-                      </span>
-                    </div>
-                  );
-                })}
-                {evs.length > 2 && <div style={{ fontSize: 10, color: "#777" }}>+{evs.length - 2} more</div>}
-              </div>
-            </div>
-          );
-        })}
+            ))}
+          </div>
+
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(7, 1fr)", gap: 8 }}>
+            {["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].map((d) => (
+              <div key={d} style={{ fontSize: 11, color: "#777", textTransform: "uppercase", letterSpacing: 0.5, padding: "6px 8px" }}>{d}</div>
+            ))}
+            {cells.map((date, idx) => {
+              if (!date) return <div key={idx} style={{ height: 118 }} />;
+              const isoDay = date.toISOString().slice(0, 10);
+              const todays = isoDay === todayIso;
+              const isWeekend = [0, 6].includes(date.getDay());
+              const evs = (byDay.get(isoDay) || []).slice().sort((a, b) => {
+                const pri = (k) => (k === "aegis_phase" ? 0 : k === "aegis_upgrade" ? 1 : 2);
+                return pri(a.kind) - pri(b.kind);
+              });
+              const hasAegis = evs.some((e) => e.kind === "aegis_phase" || e.kind === "aegis_upgrade");
+              return (
+                <div
+                  key={idx}
+                  style={{
+                    border: "1px solid #EEE",
+                    borderRadius: 12,
+                    padding: 10,
+                    height: 118,
+                    background: todays ? "#F3F4F6" : hasAegis ? "#EEF2FF" : isWeekend ? "#FBFBFB" : "#fff",
+                    overflow: "hidden",
+                  }}
+                >
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                    <div style={{ fontWeight: 800, fontSize: 12 }}>{date.getDate()}</div>
+                    {todays ? (
+                      <div style={{ fontSize: 10, color: "#555" }}>Today</div>
+                    ) : hasAegis ? (
+                      <div style={{ fontSize: 10, color: "#3730A3", fontWeight: 900 }}>AEGIS</div>
+                    ) : null}
+                  </div>
+                  <div style={{ marginTop: 8, display: "flex", flexDirection: "column", gap: 6 }}>
+                    {evs.slice(0, 3).map((e, i) => {
+                      const c =
+                        e.kind === "aegis_phase"
+                          ? { dot: "#111" }
+                          : e.kind === "aegis_upgrade"
+                          ? (TIER_COLORS[e.tier] || TIER_COLORS.MEDIUM)
+                          : e.kind === "sec"
+                          ? { dot: "#2563EB" }
+                          : e.kind === "dev"
+                          ? { dot: "#7C3AED" }
+                          : { dot: "#059669" };
+                      return (
+                        <div key={i} style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 10, color: "#374151" }}>
+                          <span style={{ width: 8, height: 8, borderRadius: 999, background: c.dot }} />
+                          <span style={{ whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                            {(e.time ? `${e.time} · ` : "")}{e.title}
+                          </span>
+                        </div>
+                      );
+                    })}
+                    {evs.length > 3 && <div style={{ fontSize: 10, color: "#777" }}>+{evs.length - 3} more</div>}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
       </div>
     </div>
   );
@@ -369,7 +534,7 @@ const SystemsPage = ({ data }) => {
   return (
     <div style={{ padding: 24 }}>
       <div style={{ fontWeight: 700, fontSize: 18, marginBottom: 12, display: "flex", alignItems: "center", gap: 10 }}>
-        <Server size={18} /> Systems
+        Systems
       </div>
 
       <div style={{ border: "1px solid #EEE", borderRadius: 12, padding: 14, background: "#fff", marginBottom: 12 }}>
@@ -447,7 +612,7 @@ const SystemsPage = ({ data }) => {
 const ReportsPage = ({ data, onUpdate }) => {
   const sessionId = data.session_id;
   const api = window.location.origin;
-  const download = (path) => window.open(`${api}${path}`, "_blank");
+  const download = (path) => window.open(`${api}${path}?download=1`, "_blank");
   const readPdf = (path) => window.open(`${api}${path}`, "_blank", "noopener,noreferrer");
   const [chat, setChat] = useState([
     { role: "assistant", text: "Tell me a constraint and I’ll replanschedule. Examples: “blackout 2026-04-18”, “can’t do today”, “only one at a time”." },
@@ -495,31 +660,6 @@ const ReportsPage = ({ data, onUpdate }) => {
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
             <button onClick={() => readPdf(`/api/reports/${sessionId}/upgrade-plan.pdf`)} style={{ border: "1px solid #111", background: "#fff", color: "#111", borderRadius: 10, padding: "10px 12px", cursor: "pointer", display: "flex", alignItems: "center", gap: 8, fontWeight: 700 }}><ExternalLink size={14} /> Read PDF</button>
             <button onClick={() => download(`/api/reports/${sessionId}/upgrade-plan.pdf`)} style={{ border: "1px solid #111", background: "#111", color: "#fff", borderRadius: 10, padding: "10px 12px", cursor: "pointer", display: "flex", alignItems: "center", gap: 8, fontWeight: 600 }}><Download size={14} /> Download PDF</button>
-          </div>
-        </div>
-      </div>
-
-      <div style={{ marginTop: 12, display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
-        <div style={{ border: "1px solid #EEE", borderRadius: 12, background: "#fff", overflow: "hidden" }}>
-          <div style={{ padding: 12, background: "#FAFAFA", borderBottom: "1px solid #EEE", fontWeight: 800, fontSize: 12 }}>Vulnerability PDF preview</div>
-          <iframe
-            title="vuln-pdf"
-            src={`${api}/api/reports/${sessionId}/vulnerabilities.pdf`}
-            style={{ width: "100%", height: 420, border: "none" }}
-          />
-          <div style={{ padding: 12, fontSize: 12, color: "#6B7280" }}>
-            If the preview is blank, install <code>tectonic</code> (`brew install tectonic`) and refresh.
-          </div>
-        </div>
-        <div style={{ border: "1px solid #EEE", borderRadius: 12, background: "#fff", overflow: "hidden" }}>
-          <div style={{ padding: 12, background: "#FAFAFA", borderBottom: "1px solid #EEE", fontWeight: 800, fontSize: 12 }}>Upgrade plan PDF preview</div>
-          <iframe
-            title="plan-pdf"
-            src={`${api}/api/reports/${sessionId}/upgrade-plan.pdf`}
-            style={{ width: "100%", height: 420, border: "none" }}
-          />
-          <div style={{ padding: 12, fontSize: 12, color: "#6B7280" }}>
-            If the preview is blank, install <code>tectonic</code> (`brew install tectonic`) and refresh.
           </div>
         </div>
       </div>
@@ -579,24 +719,7 @@ const ReportsPage = ({ data, onUpdate }) => {
 
 const ToolsPage = ({ data }) => {
   const tools = data.tool_results || {};
-  const available = [
-    { id: "trivy", name: "Trivy", status: tools.trivy ? "enabled" : "not_run" },
-    { id: "semgrep", name: "Semgrep", status: tools.semgrep ? "enabled" : "not_run" },
-  ];
-  const planned = ["Snyk", "Nessus/Qualys", "SonarQube", "CrowdStrike", "Splunk/SIEM"];
-
-  const Card = ({ title, children, muted }) => (
-    <div style={{ border: "1px solid #EEE", borderRadius: 12, padding: 14, background: muted ? "#FAFAFA" : "#fff" }}>
-      <div style={{ fontWeight: 800, marginBottom: 8, fontSize: 13, color: muted ? "#9CA3AF" : "#111" }}>{title}</div>
-      {children}
-    </div>
-  );
-
-  const Output = ({ text }) => (
-    <pre style={{ margin: 0, whiteSpace: "pre-wrap", fontSize: 12, color: "#E5E7EB", background: "#0B1220", padding: 12, borderRadius: 12, overflow: "auto", maxHeight: 360, lineHeight: 1.35 }}>
-      {text}
-    </pre>
-  );
+  const [selectedTool, setSelectedTool] = useState(tools.trivy ? "trivy" : tools.semgrep ? "semgrep" : "trivy");
 
   const toolText = (t) => {
     if (!t) return "";
@@ -604,56 +727,73 @@ const ToolsPage = ({ data }) => {
     return out || (t.note ? `(${t.note})` : "");
   };
 
+  const cards = [
+    { id: "trivy", name: "Trivy", abbr: "T", category: "Container & dependency scanning", status: tools.trivy ? "active" : "planned", color: "#1904DA", description: "Scans filesystems and dependencies for CVEs and misconfigurations." },
+    { id: "semgrep", name: "Semgrep", abbr: "S", category: "Static code analysis", status: tools.semgrep ? "active" : "planned", color: "#7C3AED", description: "Fast static analysis with community-maintained rules." },
+    { id: "snyk", name: "Snyk", abbr: "S", category: "Dependency analysis", status: "planned", color: "#4C4A73", description: "Planned." },
+    { id: "nessus", name: "Nessus / Qualys", abbr: "N", category: "Vulnerability management", status: "planned", color: "#00A4E4", description: "Planned." },
+    { id: "sonarqube", name: "SonarQube", abbr: "SQ", category: "Code quality & SAST", status: "planned", color: "#4E9BCD", description: "Planned." },
+  ];
+
+  const activeCard = cards.find((c) => c.id === selectedTool) || cards[0];
+  const output =
+    selectedTool === "trivy" ? toolText(tools.trivy) :
+    selectedTool === "semgrep" ? toolText(tools.semgrep) :
+    "";
+
+  const ToolCard = ({ tool }) => {
+    const isActive = tool.status === "active";
+    const selected = selectedTool === tool.id;
+    return (
+      <div
+        onClick={() => isActive && setSelectedTool(tool.id)}
+        style={{
+          background: isActive ? "#fff" : "#FAFAFA",
+          border: selected ? "2px solid #3B82F6" : "1px solid #E5E7EB",
+          borderRadius: 12,
+          padding: 14,
+          cursor: isActive ? "pointer" : "default",
+          opacity: isActive ? 1 : 0.7,
+          position: "relative",
+        }}
+      >
+        <div style={{ position: "absolute", top: 12, right: 12, fontSize: 10, color: isActive ? "#065F46" : "#64748B", fontWeight: 900, textTransform: "uppercase" }}>
+          {isActive ? "Active" : "Planned"}
+        </div>
+        <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 8 }}>
+          <div style={{ width: 34, height: 34, borderRadius: 10, background: isActive ? tool.color : "#E5E7EB", display: "flex", alignItems: "center", justifyContent: "center", color: "#fff", fontWeight: 900 }}>
+            {tool.abbr}
+          </div>
+          <div>
+            <div style={{ fontSize: 13, fontWeight: 900, color: "#111" }}>{tool.name}</div>
+            <div style={{ fontSize: 10, color: "#6B7280" }}>{tool.category}</div>
+          </div>
+        </div>
+        <div style={{ fontSize: 11, color: "#4B5563", lineHeight: 1.4 }}>{tool.description}</div>
+      </div>
+    );
+  };
+
   return (
     <div style={{ padding: 24 }}>
-      <div style={{ fontWeight: 700, fontSize: 18, marginBottom: 12, display: "flex", alignItems: "center", gap: 10 }}>
+      <div style={{ fontWeight: 800, fontSize: 18, marginBottom: 12, display: "flex", alignItems: "center", gap: 10 }}>
         <Shield size={18} /> Tools
       </div>
-      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
-        <Card title="Enabled in demo">
-          <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
-            {available.map((t) => (
-              <div key={t.id} style={{ border: "1px solid #E5E5E5", borderRadius: 999, padding: "6px 10px", fontSize: 12, color: "#111", display: "flex", gap: 8, alignItems: "center" }}>
-                <span style={{ width: 8, height: 8, borderRadius: 999, background: t.status === "enabled" ? "#16A34A" : "#9CA3AF" }} />
-                <b>{t.name}</b>
-                <span style={{ color: "#6B7280" }}>{t.status === "enabled" ? "ran" : "not run"}</span>
-              </div>
-            ))}
-          </div>
-          <div style={{ fontSize: 12, color: "#6B7280", marginTop: 10 }}>
-            Run them via CLI flags: <code>--trivy</code>, <code>--semgrep</code>
-          </div>
-        </Card>
-        <Card title="Planned (in development)" muted>
-          <div style={{ display: "flex", flexWrap: "wrap", gap: 10 }}>
-            {planned.map((p) => (
-              <div key={p} style={{ border: "1px dashed #D1D5DB", borderRadius: 999, padding: "6px 10px", fontSize: 12, color: "#9CA3AF" }}>
-                {p}
-              </div>
-            ))}
-          </div>
-        </Card>
-      </div>
 
-      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12, marginTop: 12, alignItems: "start" }}>
-        <Card title="Trivy output">
-          {tools.trivy ? (
-            <Output text={toolText(tools.trivy) || "No output."} />
-          ) : (
-            <div style={{ color: "#6B7280", fontSize: 12 }}>
-              Not run yet. Run: <code>scan vulnerabilities ... --trivy</code>
-            </div>
-          )}
-        </Card>
-        <Card title="Semgrep output">
-          {tools.semgrep ? (
-            <Output text={toolText(tools.semgrep) || "No output."} />
-          ) : (
-            <div style={{ color: "#6B7280", fontSize: 12 }}>
-              Not run yet. Run: <code>scan vulnerabilities ... --semgrep</code>
-            </div>
-          )}
-        </Card>
+      <div style={{ display: "grid", gridTemplateColumns: "420px minmax(0, 1fr)", gap: 12, alignItems: "start" }}>
+        <div style={{ display: "grid", gap: 10 }}>
+          {cards.map((c) => <ToolCard key={c.id} tool={c} />)}
+          <div style={{ fontSize: 12, color: "#6B7280" }}>
+            Run via CLI: <code>--trivy</code> <code>--semgrep</code>
+          </div>
+        </div>
+
+        <div style={{ border: "1px solid #EEE", borderRadius: 12, padding: 14, background: "#fff", minWidth: 0, overflow: "hidden" }}>
+          <div style={{ fontWeight: 900, fontSize: 13, marginBottom: 8 }}>{activeCard.name} output</div>
+          <pre style={{ margin: 0, whiteSpace: "pre", fontSize: 12, color: "#E5E7EB", background: "#0B1220", padding: 12, borderRadius: 12, overflow: "auto", overflowX: "auto", maxWidth: "100%", maxHeight: 520, lineHeight: 1.35 }}>
+            {output || (activeCard.status === "active" ? "No output." : "Planned tool.")}
+          </pre>
+        </div>
       </div>
     </div>
   );
@@ -667,7 +807,6 @@ export default function AegisDashboard({ data, onUpdate }) {
       <Navbar page={page} setPage={setPage} />
       {page === "dashboard" && <DashboardPage data={data} />}
       {page === "calendar" && <CalendarPage data={data} />}
-      {page === "systems" && <SystemsPage data={data} />}
       {page === "reports" && <ReportsPage data={data} onUpdate={onUpdate} />}
       {page === "tools" && <ToolsPage data={data} />}
     </div>
