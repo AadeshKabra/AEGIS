@@ -9,3 +9,4 @@ aegis_targets/
 .env.example
 *.key.env
 venv/
+.aegis_runs/

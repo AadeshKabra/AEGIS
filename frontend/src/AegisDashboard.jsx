@@ -205,21 +205,10 @@ const DashboardPage = ({ data }) => {
             </div>
           </div>
 
-          <div style={{ background: "#fff", border: "1px solid #E5E5E5", borderRadius: 12, padding: 16 }}>
-            <div style={{ fontWeight: 800, marginBottom: 10 }}>Upcoming phases</div>
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(2, 1fr)", gap: 10 }}>
-              {(plan.phases || []).slice(0, 4).map((p) => (
-                <div key={p.phase} style={{ border: "1px solid #EEE", borderRadius: 12, padding: 12 }}>
-                  <div style={{ fontWeight: 900, fontSize: 12 }}>Phase {p.phase}</div>
-                  <div style={{ fontSize: 11, color: "#6B7280", marginTop: 2 }}>{p.scheduled_date} {p.time_range ? `(${p.time_range})` : ""}</div>
-                  <div style={{ fontSize: 11, color: "#111", marginTop: 8 }}>{(p.upgrades || []).length} upgrades</div>
-                </div>
-              ))}
-              {!(plan.phases || []).length && <div style={{ color: "#777", fontSize: 13 }}>No upgrade plan yet.</div>}
-            </div>
-          </div>
+          {/* Upcoming phases removed */}
         </div>
-      </div>
+
+        </div>
     </div>
   );
 };
@@ -719,7 +708,12 @@ const ReportsPage = ({ data, onUpdate }) => {
 
 const ToolsPage = ({ data }) => {
   const tools = data.tool_results || {};
-  const [selectedTool, setSelectedTool] = useState(tools.trivy ? "trivy" : tools.semgrep ? "semgrep" : "trivy");
+  const [selectedTool, setSelectedTool] = useState(
+    tools.trivy ? "trivy" :
+    tools.semgrep ? "semgrep" :
+    tools.snyk ? "snyk" :
+    "trivy"
+  );
 
   const toolText = (t) => {
     if (!t) return "";
@@ -730,15 +724,18 @@ const ToolsPage = ({ data }) => {
   const cards = [
     { id: "trivy", name: "Trivy", abbr: "T", category: "Container & dependency scanning", status: tools.trivy ? "active" : "planned", color: "#1904DA", description: "Scans filesystems and dependencies for CVEs and misconfigurations." },
     { id: "semgrep", name: "Semgrep", abbr: "S", category: "Static code analysis", status: tools.semgrep ? "active" : "planned", color: "#7C3AED", description: "Fast static analysis with community-maintained rules." },
-    { id: "snyk", name: "Snyk", abbr: "S", category: "Dependency analysis", status: "planned", color: "#4C4A73", description: "Planned." },
-    { id: "nessus", name: "Nessus / Qualys", abbr: "N", category: "Vulnerability management", status: "planned", color: "#00A4E4", description: "Planned." },
-    { id: "sonarqube", name: "SonarQube", abbr: "SQ", category: "Code quality & SAST", status: "planned", color: "#4E9BCD", description: "Planned." },
+    { id: "snyk", name: "Snyk", abbr: "SY", category: "Dependency analysis", status: tools.snyk ? "active" : "planned", color: "#4C4A73", description: "Dependency vulnerability scanning (SCA) for repos." },
+    { id: "nessus", name: "Nessus / Qualys", abbr: "N", category: "Vulnerability management", status: "planned", color: "#00A4E4", description: "Planned (future work) — network and host vulnerability scanners." },
+    { id: "sonarqube", name: "SonarQube", abbr: "SQ", category: "Code quality & SAST", status: "planned", color: "#4E9BCD", description: "Planned (future work) — static code analysis via SonarQube/SonarCloud." },
+    { id: "crowdstrike", name: "CrowdStrike", abbr: "CS", category: "Endpoint telemetry", status: "planned", color: "#FC0000", description: "Planned (future work) — endpoint telemetry & EDR feeds." },
+    { id: "splunk", name: "Splunk / SIEM", abbr: "SP", category: "Security monitoring", status: "planned", color: "#000000", description: "Planned (future work) — ingest SIEM logs and alerts." },
   ];
 
   const activeCard = cards.find((c) => c.id === selectedTool) || cards[0];
   const output =
     selectedTool === "trivy" ? toolText(tools.trivy) :
     selectedTool === "semgrep" ? toolText(tools.semgrep) :
+    selectedTool === "snyk" ? toolText(tools.snyk) :
     "";
 
   const ToolCard = ({ tool }) => {
@@ -784,7 +781,7 @@ const ToolsPage = ({ data }) => {
         <div style={{ display: "grid", gap: 10 }}>
           {cards.map((c) => <ToolCard key={c.id} tool={c} />)}
           <div style={{ fontSize: 12, color: "#6B7280" }}>
-            Run via CLI: <code>--trivy</code> <code>--semgrep</code>
+            Run via CLI: <code>--trivy</code> <code>--semgrep</code> <code>--snyk</code>
           </div>
         </div>
 

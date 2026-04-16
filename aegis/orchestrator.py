@@ -17,7 +17,7 @@ from aegis.utils import config as cfg
 from aegis.utils import terminal_ui as ui
 from aegis.agents import ingester, risk_assessor, upgrade_planner
 from aegis.web.session_store import SessionStore
-from aegis.web.tools import run_semgrep, run_trivy
+from aegis.web.tools import run_semgrep, run_snyk, run_trivy, summarize_findings
 
 _llm: LLMClient | None = None
 _web_proc: subprocess.Popen | None = None
@@ -180,6 +180,7 @@ def _handle_scan_vulnerabilities(user_input: str, session: dict) -> str:
     tokens = user_input.split()
     want_trivy = "--trivy" in tokens
     want_semgrep = "--semgrep" in tokens
+    want_snyk = "--snyk" in tokens
     target_dir = None
     if "--target" in tokens:
         try:
@@ -212,7 +213,7 @@ def _handle_scan_vulnerabilities(user_input: str, session: dict) -> str:
     scan_target = str(Path(target_dir).resolve()) if target_dir else default_target
     if want_trivy:
         with ui.spinner("Running Trivy (filesystem scan)..."):
-            tr = run_trivy(target_dir=scan_target)
+            tr = summarize_findings(tool="trivy", run=run_trivy(target_dir=scan_target))
         if (not tr.ok) and tr.note == "trivy_not_installed" and cfg.PROJECT_ROOT is not None:
             sample = cfg.PROJECT_ROOT / "samples" / "trivy_sample_output.txt"
             if sample.is_file():
@@ -220,11 +221,12 @@ def _handle_scan_vulnerabilities(user_input: str, session: dict) -> str:
                 tr.note = "sample_output"
                 tr.exit_code = 0
                 tr.ok = True
+                tr = summarize_findings(tool="trivy", run=tr)
         demo_session["tool_results"]["trivy"] = tr.__dict__
         ui.print_info("Trivy complete." if tr.ok else f"Trivy unavailable ({tr.note}).")
     if want_semgrep:
         with ui.spinner("Running Semgrep (static analysis)..."):
-            sr = run_semgrep(target_dir=scan_target)
+            sr = summarize_findings(tool="semgrep", run=run_semgrep(target_dir=scan_target))
         if (not sr.ok) and sr.note == "semgrep_not_installed" and cfg.PROJECT_ROOT is not None:
             sample = cfg.PROJECT_ROOT / "samples" / "semgrep_sample_output.txt"
             if sample.is_file():
@@ -232,8 +234,22 @@ def _handle_scan_vulnerabilities(user_input: str, session: dict) -> str:
                 sr.note = "sample_output"
                 sr.exit_code = 0
                 sr.ok = True
+                sr = summarize_findings(tool="semgrep", run=sr)
         demo_session["tool_results"]["semgrep"] = sr.__dict__
         ui.print_info("Semgrep complete." if sr.ok else f"Semgrep unavailable ({sr.note}).")
+    if want_snyk:
+        with ui.spinner("Running Snyk (dependency scanning)..."):
+            sy = summarize_findings(tool="snyk", run=run_snyk(target_dir=scan_target))
+        if (not sy.ok) and sy.note == "snyk_not_installed" and cfg.PROJECT_ROOT is not None:
+            sample = cfg.PROJECT_ROOT / "samples" / "snyk_sample_output.txt"
+            if sample.is_file():
+                sy.stdout = sample.read_text(encoding="utf-8")
+                sy.note = "sample_output"
+                sy.exit_code = 0
+                sy.ok = True
+                sy = summarize_findings(tool="snyk", run=sy)
+        demo_session["tool_results"]["snyk"] = sy.__dict__
+        ui.print_info("Snyk complete." if sy.ok else f"Snyk unavailable ({sy.note}).")
 
     with ui.spinner("Scanning inventory and ingesting vulnerabilities..."):
         vulns = ingester.run(path, demo_session)

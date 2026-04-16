@@ -63,6 +63,10 @@ OPENAI_MODEL: str = _env("OPENAI_MODEL", "gpt-4o-mini")
 # ── NVD API ──────────────────────────────────────────────────────────
 NVD_API_KEY: str = _env("NVD_API_KEY")
 
+# ── SonarQube / SonarCloud ────────────────────────────────────────────
+SONAR_TOKEN: str = _env("SONAR_TOKEN")
+SONAR_HOST_URL: str = _env("SONAR_HOST_URL", "http://localhost:9000")
+
 _VALID_BACKENDS = {"ollama", "claude", "featherless", "openai"}
 
 

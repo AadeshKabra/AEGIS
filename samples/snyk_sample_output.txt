@@ -1,0 +1,31 @@
+Testing /Users/apple/Documents/Maryland/Projects/AEGIS/samples/target_app...
+
+Organization:      aegis-demo
+Package manager:   pip
+Target file:       requirements.txt
+Project name:      target_app
+Open source:       no
+Project path:      /samples/target_app
+
+✗ Medium severity vulnerability found in requests
+  Description: Improper Certificate Validation
+  Info: https://security.snyk.io/vuln/SNYK-PYTHON-REQUESTS-9999999
+  Introduced through: requests@2.28.1
+  From: requests@2.28.1
+  Fixed in: 2.32.0
+
+✗ High severity vulnerability found in flask
+  Description: Insecure Deserialization
+  Info: https://security.snyk.io/vuln/SNYK-PYTHON-FLASK-8888888
+  Introduced through: flask@2.2.5
+  From: flask@2.2.5
+  Fixed in: 3.1.0
+
+✗ Low severity vulnerability found in urllib3
+  Description: Information Exposure
+  Info: https://security.snyk.io/vuln/SNYK-PYTHON-URLLIB3-7777777
+  Introduced through: urllib3@1.26.12
+  From: urllib3@1.26.12
+  Fixed in: 1.26.19
+
+Tested 72 dependencies for known issues, found 3 issues, 3 vulnerable paths.

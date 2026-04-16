@@ -4,7 +4,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse, PlainTextResponse
+from fastapi.responses import FileResponse, PlainTextResponse, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -12,7 +12,11 @@ from pydantic import BaseModel, Field
 from aegis.agents import ingester, risk_assessor, upgrade_planner
 from aegis.orchestrator import _extract_path as extract_path
 from aegis.web.session_store import SessionStore
-from aegis.web.reports.latex_templates import vulnerabilities_to_latex
+from aegis.web.reports.latex_templates import (
+    tool_findings_summary_to_latex,
+    tool_outputs_to_latex,
+    vulnerabilities_to_latex,
+)
 from aegis.web.reports.pdf import PdfBuildError, compile_tex_to_pdf
 
 
@@ -201,6 +205,16 @@ def create_app(*, allow_dev_cors: bool = True) -> FastAPI:
         plan = stored.data.get("upgrade_plan") or {}
         # Reuse existing LaTeX generator
         tex = upgrade_planner._plan_to_latex(plan)  # type: ignore[attr-defined]
+
+        tool_section = (tool_findings_summary_to_latex(session=stored.data) or "") + (
+            tool_outputs_to_latex(session=stored.data) or ""
+        )
+        if tool_section.strip():
+            needle = r"\end{document}"
+            if needle in tex:
+                tex = tex.rsplit(needle, 1)[0] + "\n" + tool_section + "\n" + needle + "\n"
+            else:
+                tex = tex + "\n" + tool_section
         return tex
 
     @app.get("/api/reports/{session_id}/vulnerabilities.tex", response_class=PlainTextResponse)
@@ -208,7 +222,21 @@ def create_app(*, allow_dev_cors: bool = True) -> FastAPI:
         stored = store.get(session_id)
         if stored is None:
             raise HTTPException(status_code=404, detail="Unknown session_id")
-        return vulnerabilities_to_latex(session=stored.data)
+        tex = vulnerabilities_to_latex(session=stored.data)
+
+        # Defensive: ensure tool sections are present whenever tool_results exist.
+        # This prevents "tool_results saved but missing from PDF" scenarios caused by
+        # stale/cached report generation logic in a running server process.
+        tool_section = (tool_findings_summary_to_latex(session=stored.data) or "") + (
+            tool_outputs_to_latex(session=stored.data) or ""
+        )
+        if tool_section.strip() and ("Tool Findings Summary" not in tex) and ("Tool Outputs" not in tex):
+            needle = r"\end{document}"
+            if needle in tex:
+                tex = tex.rsplit(needle, 1)[0] + "\n" + tool_section + "\n" + needle + "\n"
+            else:
+                tex = tex + "\n" + tool_section
+        return tex
 
     def _report_dir(session_id: str) -> Path:
         d = Path(".aegis_runs") / session_id / "reports"
@@ -223,19 +251,24 @@ def create_app(*, allow_dev_cors: bool = True) -> FastAPI:
         out_dir = _report_dir(session_id)
         tex_path = out_dir / "upgrade-plan.tex"
         pdf_path = out_dir / "upgrade-plan.pdf"
-        if not pdf_path.is_file():
-            tex = report_upgrade_plan_tex(session_id)
-            tex_path.write_text(tex, encoding="utf-8")
+        tex = report_upgrade_plan_tex(session_id)
+        tex_path.write_text(tex, encoding="utf-8")
+        if (not pdf_path.is_file()) or (pdf_path.stat().st_mtime < tex_path.stat().st_mtime):
             try:
                 compile_tex_to_pdf(tex_path=tex_path, out_dir=out_dir)
             except PdfBuildError as exc:
                 raise HTTPException(status_code=500, detail=str(exc)) from exc
-        disp = "attachment" if download else "inline"
-        return FileResponse(
-            path=str(pdf_path),
+        if download:
+            return FileResponse(
+                path=str(pdf_path),
+                media_type="application/pdf",
+                filename="upgrade-plan.pdf",
+                content_disposition_type="attachment",
+            )
+        return Response(
+            content=pdf_path.read_bytes(),
             media_type="application/pdf",
-            filename="upgrade-plan.pdf",
-            content_disposition_type=disp,
+            headers={"Content-Disposition": "inline"},
         )
 
     @app.get("/api/reports/{session_id}/vulnerabilities.pdf")
@@ -246,19 +279,24 @@ def create_app(*, allow_dev_cors: bool = True) -> FastAPI:
         out_dir = _report_dir(session_id)
         tex_path = out_dir / "vulnerabilities.tex"
         pdf_path = out_dir / "vulnerabilities.pdf"
-        if not pdf_path.is_file():
-            tex = report_vulnerabilities_tex(session_id)
-            tex_path.write_text(tex, encoding="utf-8")
+        tex = report_vulnerabilities_tex(session_id)
+        tex_path.write_text(tex, encoding="utf-8")
+        if (not pdf_path.is_file()) or (pdf_path.stat().st_mtime < tex_path.stat().st_mtime):
             try:
                 compile_tex_to_pdf(tex_path=tex_path, out_dir=out_dir)
             except PdfBuildError as exc:
                 raise HTTPException(status_code=500, detail=str(exc)) from exc
-        disp = "attachment" if download else "inline"
-        return FileResponse(
-            path=str(pdf_path),
+        if download:
+            return FileResponse(
+                path=str(pdf_path),
+                media_type="application/pdf",
+                filename="vulnerabilities.pdf",
+                content_disposition_type="attachment",
+            )
+        return Response(
+            content=pdf_path.read_bytes(),
             media_type="application/pdf",
-            filename="vulnerabilities.pdf",
-            content_disposition_type=disp,
+            headers={"Content-Disposition": "inline"},
         )
 
     return app
