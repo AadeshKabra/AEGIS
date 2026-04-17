@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+import json
+import os
 import shutil
 import subprocess
+import sys
 from dataclasses import dataclass
-import os
-import json
 
 from aegis.utils import config as cfg
 
@@ -22,14 +23,20 @@ class ToolRun:
 
 def _run(cmd: list[str], *, cwd: str | None = None, timeout_s: int = 300) -> ToolRun:
     try:
-        proc = subprocess.run(
-            cmd,
+        run_kw: dict = dict(
             cwd=cwd,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
+            stdin=subprocess.DEVNULL,
             timeout=timeout_s,
             check=False,
         )
+        # Avoid extra console windows on Windows; improves capture for some CLIs.
+        if sys.platform == "win32":
+            run_kw["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        proc = subprocess.run(cmd, **run_kw)
         return ToolRun(
             ok=proc.returncode == 0,
             stdout=(proc.stdout or "")[:20000],
@@ -74,6 +81,16 @@ def run_snyk(*, target_dir: str, timeout_s: int = 300) -> ToolRun:
     # We run from inside target_dir so Snyk can auto-detect projects.
     cmd = [exe, "test", "--all-projects", "--json"]
     result = _run(cmd, cwd=target_dir, timeout_s=timeout_s)
+    out = (result.stdout or "").strip()
+    err = (result.stderr or "").strip()
+    if not out and not err and result.exit_code != 0:
+        result.stderr = (
+            "Snyk exited with no stdout/stderr (common on Windows when output is not piped).\n"
+            "Fix: run `snyk auth` (or set SNYK_TOKEN) in the same environment you use for `aegis`, "
+            "then from the scan folder run: snyk test --all-projects --json\n"
+            "If that prints JSON or an error message here, the next AEGIS scan should capture it."
+        )
+        result.note = result.note or "no_output"
     # Snyk exits non-zero when vulnerabilities are found; that is still a successful scan.
     try:
         parsed = json.loads(result.stdout or "{}")
